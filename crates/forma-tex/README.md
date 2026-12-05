@@ -11,26 +11,13 @@ maps. Pure std Rust, no dependencies beyond `forma-core` and `forma-lang`.
 cargo build --release -p forma-tex
 ```
 
-## Status
-
-| Piece | State |
-|---|---|
-| UV rasterizer, margin dilation, procedurals, all bake targets, PNG output | working |
-| Box projection from PNG / baseline JPEG files | working |
-| Assigning the baked PNGs to the part's material and embedding them in the GLB | pending forma-core texture slots (texture-mapping Phase 1) |
-| Baking into UV set 1 | pending `Face::uvs1` (Phase 1) and `lightmap()` (Phase 4) |
-
-Until the pending pieces land, `--out model.glb` writes geometry and UVs without textures
-and prints a warning; `--images-dir` gives you the PNGs. All of that sits behind
-`src/core_bridge.rs`.
-
 ## Command line
 
 ```text
 forma-tex bake <script.forma|-> --part <name> [options]
 
   --part <name>             Part to bake (required)
-  --uv-set 0|1              UV set to bake into (default 0)
+  --uv-set 0|1              UV set to bake into (default 0; set 1 must already exist)
   --size <n> | <w>x<h>      Texture size in texels (default 1024, max 16384)
   --margin <px>             Island margin (default 8)
   --base "<expr>"           Procedural base color (sRGB)
@@ -45,7 +32,7 @@ forma-tex bake <script.forma|-> --part <name> [options]
   --cage <dist>             Cage extrusion for --normal-from (default 0.02)
   --object-normal           Also write the part's object-space normals
   --position                Also write a position map normalized to the part's bounds
-  --out <model.glb>         Write the part as GLB
+  --out <model.glb>         Write the part as GLB with the baked maps embedded
   --images-dir <dir>        Write <part>_basecolor.png, _orm.png, _normal.png, ...
 ```
 
@@ -54,7 +41,24 @@ At least one of `--out` and `--images-dir` is required. The script is evaluated 
 
 If the part has no UVs in set 0, it is unwrapped first with the kernel's LSCM `unwrap`
 (45 degree charts, chart spacing derived from `--margin`). Call `unwrap(...)` in the script
-to control the layout yourself.
+to control the layout yourself. Set 1 is never created automatically: `--uv-set 1` needs a
+part that already has a second UV set.
+
+### GLB output
+
+`--out model.glb` embeds the baked PNGs and assigns them to every material of the part
+(a default material is added if it has none), with `texCoord` set to the baked UV set and
+clamped wrapping:
+
+| Baked map | Material slot | Factor set to 1 |
+|---|---|---|
+| base color | `baseColorTexture` | base color RGB (alpha is kept) |
+| ORM with roughness and/or metallic | `metallicRoughnessTexture` | roughness and/or metallic, only the baked ones |
+| ORM with AO | `occlusionTexture` (same image) | occlusion strength |
+| tangent-space normal | `normalTexture` | normal scale |
+
+glTF multiplies a texture by its factor, so factors of baked channels become 1 and the map
+alone decides the look. Object-normal and position maps are written as files only.
 
 Example:
 
@@ -170,7 +174,8 @@ Lower-level pieces are public too: `raster::rasterize` (G-buffer), `dilate::dila
 - Colors are blended in sRGB space (ramps and box projection), not linear.
 - Tangents are computed in this crate (angle-weighted, per vertex/normal/UV group). They
   should be switched to forma-core's `tangent.rs` when it lands so the exported `TANGENT`
-  attribute matches the baked normal map exactly.
+  attribute matches the baked normal map exactly. Until then a viewer derives its own
+  tangents, which can differ slightly at UV seams.
 - AO with `scene=1` uses every other part and instance as an occluder, including a
   high-resolution copy that sits on top of the part. Keep such helpers out of the scene or
   leave `scene` off.

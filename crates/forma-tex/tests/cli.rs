@@ -109,15 +109,19 @@ fn bake_writes_pngs_and_glb_end_to_end() {
     let flat = normal.data.chunks_exact(4).filter(|px| px[2] > 215).count();
     assert!(flat * 10 > 64 * 64 * 8, "only {flat} flat-ish texels");
 
+    assert!(stdout.contains("(textured)"), "{stdout}");
     let glb_bytes = std::fs::read(&glb).expect("glb");
     assert_eq!(&glb_bytes[..4], b"glTF");
-    assert!(text(&glb_bytes).contains("TEXCOORD_0"), "GLB should carry the baked UV set");
-    if core_bridge::TEXTURE_SLOTS_AVAILABLE {
-        assert!(stdout.contains("(textured)"), "{stdout}");
-        assert!(text(&glb_bytes).contains("baseColorTexture"));
-    } else {
-        assert!(text(&out.stderr).contains("cannot embed textures"), "{}", text(&out.stderr));
-    }
+    let back = forma_core::import::read_glb_bytes(&glb_bytes).expect("re-import baked glb");
+    let m = &back.materials[0];
+    let read = |suffix: &str| std::fs::read(images.join(format!("lo_{suffix}.png"))).expect("png");
+    assert_eq!(m.base_color_tex.as_ref().expect("base").image.bytes.as_slice(), read("basecolor").as_slice());
+    assert_eq!(m.metallic_roughness_tex.as_ref().expect("mr").image.bytes.as_slice(), read("orm").as_slice());
+    assert_eq!(m.occlusion_tex.as_ref().expect("ao").image.bytes.as_slice(), read("orm").as_slice());
+    assert_eq!(m.normal_tex.as_ref().expect("normal").image.bytes.as_slice(), read("normal").as_slice());
+    assert!(m.color[..3].iter().all(|c| (c - 1.0).abs() < 1e-4));
+    assert!((m.roughness - 1.0).abs() < 1e-6 && (m.metallic - 1.0).abs() < 1e-6);
+    assert!(back.faces.iter().all(|f| f.uvs.len() == f.verts.len()), "GLB should carry the baked UV set");
 
     // Same inputs, same bytes.
     let images2 = tmp.join("tex2");
@@ -212,11 +216,9 @@ fn help_version_and_usage_errors() {
     assert_eq!(out.status.code(), Some(1));
     assert!(text(&out.stderr).contains("script error"));
 
-    if !core_bridge::UV_SET_1_AVAILABLE {
-        let out = run(&["bake", &script, "--part", "cube", "--base", "0.5", "--uv-set", "1", "--images-dir", &dir]);
-        assert_eq!(out.status.code(), Some(1));
-        assert!(text(&out.stderr).contains("set 1"), "{}", text(&out.stderr));
-    }
+    let out = run(&["bake", &script, "--part", "cube", "--base", "0.5", "--uv-set", "1", "--images-dir", &dir]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("set 1"), "{}", text(&out.stderr));
     assert!(!tmp.join("tex").exists(), "failed runs must not write output");
 }
 

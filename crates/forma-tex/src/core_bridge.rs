@@ -1,25 +1,16 @@
-//! The single seam between the baker and `forma-core`'s texture APIs.
+//! The single seam between the baker and `forma-core`'s texture APIs: image decoding,
+//! sampling and PNG encoding (`forma_core::decode`), the two UV sets on `Face`, and the
+//! `Material` texture slots (`ImageRef`, `TextureRef`).
 //!
-//! Live: image decoding, sampling and PNG encoding (`forma_core::decode`).
-//!
-//! Pending (texture-mapping Phase 1, not on this branch yet): `ImageRef`, `TextureRef`,
-//! the `Material` texture slots and `Face::uvs1`. Everything else in the crate reaches those
-//! through the functions here, so switching to the real APIs is a change to this file only:
-//!
-//! | Function here | Becomes |
-//! |---|---|
-//! | [`face_uvs`] for set 1 | `Face::uvs1` |
-//! | [`assign_textures`] | `ImageRef::from_bytes` + `Material::*_tex` slots |
-//!
-//! [`TEXTURE_SLOTS_AVAILABLE`] and [`UV_SET_1_AVAILABLE`] tell callers which parts work.
+//! Everything else in the crate reaches those through the functions here.
 
 use forma_core::decode::{self, WrapMode};
-use forma_core::{Face, PolyMesh};
+use forma_core::{Face, ImageRef, Material, PolyMesh, TextureRef, Wrap};
 
-/// True once `forma-core` materials carry texture slots and [`assign_textures`] is live.
-pub const TEXTURE_SLOTS_AVAILABLE: bool = false;
-/// True once the second UV set (`Face::uvs1`) exists.
-pub const UV_SET_1_AVAILABLE: bool = false;
+/// Materials carry texture slots and [`assign_textures`] is live.
+pub const TEXTURE_SLOTS_AVAILABLE: bool = true;
+/// The second UV set (`Face::uvs1`) can be baked into.
+pub const UV_SET_1_AVAILABLE: bool = true;
 
 /// Decoded 8-bit RGBA image, row-major from the top-left (glTF UV convention).
 pub use forma_core::decode::RgbaImage as Image;
@@ -87,7 +78,7 @@ pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Strin
 pub fn face_uvs(face: &Face, set: u8) -> Option<&[[f32; 2]]> {
     match set {
         0 if !face.uvs.is_empty() && face.uvs.len() == face.verts.len() => Some(&face.uvs),
-        // Pending: set 1 reads `face.uvs1` once Phase 1 adds it.
+        1 if !face.uvs1.is_empty() && face.uvs1.len() == face.verts.len() => Some(&face.uvs1),
         _ => None,
     }
 }
@@ -114,14 +105,66 @@ pub struct TextureAssignment<'a> {
     pub normal_png: Option<&'a [u8]>,
 }
 
-/// Attach baked images to every material of `mesh`.
+/// Attach baked images to every material of `mesh` (a default material is added when the
+/// mesh has none), with `tex_coord` set to the baked UV set and clamped wrapping.
 ///
-/// Pending: needs `ImageRef::from_bytes`, `TextureRef` and the `Material` texture slots from
-/// Phase 1. Until then this fails and leaves `mesh` untouched.
-pub fn assign_textures(_mesh: &mut PolyMesh, _textures: &TextureAssignment<'_>) -> Result<(), String> {
-    Err("material texture slots are not available yet: they need forma-core's Phase 1 \
-         texture API, which this build does not include"
-        .into())
+/// glTF multiplies each texture by its material factor, so a factor whose channel was baked
+/// is set to 1: white base color (alpha kept), roughness 1, metallic 1, normal scale 1,
+/// occlusion strength 1. Factors of channels that were not baked are left alone; the ORM
+/// image holds 1.0 there. One ORM image feeds both the metallic-roughness and occlusion slots.
+pub fn assign_textures(mesh: &mut PolyMesh, textures: &TextureAssignment<'_>) -> Result<(), String> {
+    if textures.uv_set > 1 {
+        return Err(format!("uv set must be 0 or 1, got {}", textures.uv_set));
+    }
+    let slot = |suffix: &str, png: Option<&[u8]>| -> Result<Option<TextureRef>, String> {
+        let Some(bytes) = png else {
+            return Ok(None);
+        };
+        let image = ImageRef::from_bytes(&format!("{}_{suffix}", textures.name), bytes.to_vec())?;
+        let mut tex = TextureRef::new(image);
+        tex.tex_coord = textures.uv_set;
+        tex.wrap_s = Wrap::Clamp;
+        tex.wrap_t = Wrap::Clamp;
+        Ok(Some(tex))
+    };
+    let base = slot("basecolor", textures.base_color_png)?;
+    let orm = slot("orm", textures.orm_png)?;
+    let normal = slot("normal", textures.normal_png)?;
+    if textures.orm_png.is_some()
+        && !(textures.orm_has_occlusion || textures.orm_has_roughness || textures.orm_has_metallic)
+    {
+        return Err("ORM image given without any baked channel".into());
+    }
+
+    if mesh.materials.is_empty() {
+        mesh.materials.push(Material::default());
+    }
+    for mat in &mut mesh.materials {
+        if let Some(tex) = &base {
+            mat.base_color_tex = Some(tex.clone());
+            mat.color = [1.0, 1.0, 1.0, mat.color[3]];
+        }
+        if let Some(tex) = &orm {
+            if textures.orm_has_roughness || textures.orm_has_metallic {
+                mat.metallic_roughness_tex = Some(tex.clone());
+                if textures.orm_has_roughness {
+                    mat.roughness = 1.0;
+                }
+                if textures.orm_has_metallic {
+                    mat.metallic = 1.0;
+                }
+            }
+            if textures.orm_has_occlusion {
+                mat.occlusion_tex = Some(tex.clone());
+                mat.occlusion_strength = 1.0;
+            }
+        }
+        if let Some(tex) = &normal {
+            mat.normal_tex = Some(tex.clone());
+            mat.normal_scale = 1.0;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -166,10 +209,49 @@ mod tests {
     }
 
     #[test]
-    fn pending_apis_fail_cleanly() {
+    fn assign_sets_slots_factors_and_uv_set() {
+        let png = encode_png(2, 2, &[9u8; 16]).expect("png");
         let mut mesh = forma_core::primitives::make_box(1.0, 1.0, 1.0, 0);
-        assert!(assign_textures(&mut mesh, &TextureAssignment::default()).is_err());
+        assert!(mesh.materials.is_empty());
         assert_eq!(faces_with_uvs(&mesh, 0), 0);
-        assert_eq!(faces_with_uvs(&mesh, 1), 0);
+        mesh.faces[0].uvs1 = vec![[0.0, 0.0]; mesh.faces[0].verts.len()];
+        assert_eq!(faces_with_uvs(&mesh, 1), 1);
+        assert!(face_uvs(&mesh.faces[0], 2).is_none());
+
+        let all = TextureAssignment {
+            name: "my part",
+            uv_set: 1,
+            base_color_png: Some(&png),
+            orm_png: Some(&png),
+            orm_has_roughness: true,
+            orm_has_metallic: false,
+            orm_has_occlusion: true,
+            normal_png: Some(&png),
+        };
+        assign_textures(&mut mesh, &all).expect("assign");
+        let m = &mesh.materials[0];
+        let base = m.base_color_tex.as_ref().expect("base");
+        assert_eq!((base.image.name.as_str(), base.tex_coord), ("my_part_basecolor", 1));
+        assert_eq!(base.image.bytes.as_slice(), png.as_slice());
+        assert_eq!(m.color, [1.0, 1.0, 1.0, Material::default().color[3]]);
+        assert_eq!(m.metallic_roughness_tex, m.occlusion_tex);
+        assert_eq!(m.roughness, 1.0);
+        assert_eq!(m.metallic, Material::default().metallic, "unbaked metallic keeps its factor");
+        assert!(m.normal_tex.is_some() && m.emissive_tex.is_none());
+
+        // AO only: the occlusion slot is set, metallic-roughness is not.
+        let mut ao_only = forma_core::primitives::make_box(1.0, 1.0, 1.0, 0);
+        let job = TextureAssignment { name: "p", orm_png: Some(&png), orm_has_occlusion: true, ..TextureAssignment::default() };
+        assign_textures(&mut ao_only, &job).expect("assign");
+        let m = &ao_only.materials[0];
+        assert!(m.occlusion_tex.is_some() && m.metallic_roughness_tex.is_none() && m.base_color_tex.is_none());
+        assert_eq!(m.roughness, Material::default().roughness);
+
+        // Bad input leaves the mesh untouched.
+        let mut clean = forma_core::primitives::make_box(1.0, 1.0, 1.0, 0);
+        assert!(assign_textures(&mut clean, &TextureAssignment { base_color_png: Some(b"junk"), ..TextureAssignment::default() }).is_err());
+        assert!(assign_textures(&mut clean, &TextureAssignment { uv_set: 2, ..TextureAssignment::default() }).is_err());
+        assert!(assign_textures(&mut clean, &TextureAssignment { orm_png: Some(&png), ..TextureAssignment::default() }).is_err());
+        assert!(clean.materials.is_empty());
     }
 }

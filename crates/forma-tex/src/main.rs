@@ -3,7 +3,7 @@
 use forma_core::{PolyMesh, Scene};
 use forma_lang::{eval_script, Dialect};
 use forma_tex::bake::{AoSettings, BoxProjection, NormalBakeSettings, NormalSpace};
-use forma_tex::core_bridge::{self, decode_image};
+use forma_tex::core_bridge::decode_image;
 use forma_tex::expr::SYNTAX_HELP;
 use forma_tex::job::{assign_to_material, bake, ensure_uvs, BakeJob, BaseColor};
 use forma_tex::procedural::Procedural;
@@ -37,7 +37,8 @@ USAGE:
 
 OPTIONS:
   --part <name>             Part to bake (required)
-  --uv-set 0|1              UV set to bake into (default 0; a part without UVs is unwrapped into set 0)
+  --uv-set 0|1              UV set to bake into (default 0; a part without UVs is unwrapped into set 0,
+                            set 1 must already exist)
   --size <n> | <w>x<h>      Texture size in texels (default 1024)
   --margin <px>             Island margin, extends chart borders (default 8)
   --base \"<expr>\"           Procedural base color (sRGB)
@@ -52,7 +53,8 @@ OPTIONS:
   --cage <dist>             Cage extrusion for --normal-from (default 0.02)
   --object-normal           Also write the part's object-space normals
   --position                Also write a position map normalized to the part's bounds
-  --out <model.glb>         Write the part as GLB with the baked textures assigned
+  --out <model.glb>         Write the part as GLB with the baked maps embedded and assigned to its
+                            material (base color, ORM, normal; factors of baked channels become 1)
   --images-dir <dir>        Write <part>_basecolor.png, _orm.png, _normal.png, ...
   At least one of --out and --images-dir is required.
 
@@ -393,15 +395,8 @@ fn run_bake(raw: &[String]) -> Result<(), CliErr> {
         let has_material_maps = output.base_color.is_some() || output.orm.is_some() || output.normal.is_some();
         let mut textured = false;
         if has_material_maps {
-            if core_bridge::TEXTURE_SLOTS_AVAILABLE {
-                assign_to_material(&mut mesh, &stem, &output).map_err(runtime)?;
-                textured = true;
-            } else {
-                eprintln!(
-                    "warning: this build cannot embed textures in the GLB yet (forma-core texture slots are pending); \
-                     '{out}' carries the geometry and UVs only. Use --images-dir to get the PNGs."
-                );
-            }
+            assign_to_material(&mut mesh, &stem, &output).map_err(runtime)?;
+            textured = true;
         }
         let path = Path::new(out);
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {

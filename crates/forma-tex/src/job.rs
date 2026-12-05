@@ -119,13 +119,9 @@ pub fn ensure_uvs(mesh: &mut PolyMesh, uv_set: u8, margin: u32, size: u32) -> Re
         return Ok(false);
     }
     if uv_set == 1 {
-        return Err(if core_bridge::UV_SET_1_AVAILABLE {
-            "the part has no UVs in set 1; create them first with lightmap() or unwrap(set=1)".to_string()
-        } else {
-            "the part has no UVs in set 1, and this build cannot create or read a second UV set yet \
-             (it arrives with texture-mapping Phase 4); bake into --uv-set 0 instead"
-                .to_string()
-        });
+        return Err("the part has no UVs in set 1; create them in the script first \
+                    (the automatic unwrap only fills set 0)"
+            .into());
     }
     // Leave room between charts for the island margin on both sides.
     let chart_margin = (margin as f32 / size.max(1) as f32).clamp(0.002, 0.05);
@@ -220,8 +216,7 @@ pub fn bake(mesh: &PolyMesh, job: &BakeJob<'_>) -> Result<BakeOutput, String> {
 
 /// Attach the baked base color, ORM and tangent-space normal maps to the part's material
 /// slots, with `tex_coord` set to the baked UV set. `name` becomes the image name stem.
-///
-/// Fails while [`core_bridge::TEXTURE_SLOTS_AVAILABLE`] is false.
+/// Material factors of baked channels are set to 1 (see [`core_bridge::assign_textures`]).
 pub fn assign_to_material(mesh: &mut PolyMesh, name: &str, output: &BakeOutput) -> Result<(), String> {
     let encode = |map: &Option<RgbaMap>| map.as_ref().map(RgbaMap::to_png).transpose();
     let base = encode(&output.base_color)?;

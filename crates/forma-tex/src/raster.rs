@@ -573,8 +573,17 @@ mod tests {
         assert!(rasterize(&mesh, 0, 4, 0).is_err());
         assert!(rasterize(&mesh, 0, MAX_RESOLUTION + 1, 4).is_err());
         assert!(rasterize(&mesh, 2, 4, 4).is_err());
-        // Set 1 is valid but empty until the second UV set lands.
+        // Set 1 is empty until the mesh has `uvs1`; then it rasterizes independently of set 0.
         assert_eq!(rasterize(&mesh, 1, 4, 4).expect("set 1").stats.covered, 0);
+        let mut two = quad(0.0, 1.0);
+        two.faces[0].uvs1 = vec![[0.0, 1.0], [0.5, 1.0], [0.5, 0.0], [0.0, 0.0]];
+        assert_eq!(rasterize(&two, 0, 8, 8).expect("set 0").stats.covered, 64);
+        let gb = rasterize(&two, 1, 8, 8).expect("set 1");
+        assert_eq!((gb.uv_set, gb.stats.covered), (1, 32));
+        // Half-width chart: x spans the quad over 4 texels, and the tangent still follows +U.
+        let t = gb.get(1, 0).expect("texel");
+        assert!((t.position.x - 0.375).abs() < 1e-9);
+        assert!((t.tangent_vec() - Vec3::X).len() < 1e-6);
     }
 
     #[test]

@@ -380,8 +380,98 @@ fn pipeline_bakes_every_target_deterministically() {
     let open = bake(&lo, &BakeJob { occluders: Vec::new(), ..job.clone() }).expect("bake");
     assert_eq!(open.ao_mean, Some(1.0));
 
-    // Material assignment waits for forma-core's texture slots.
-    assert_eq!(assign_to_material(&mut lo, "lo", &a).is_ok(), core_bridge::TEXTURE_SLOTS_AVAILABLE);
+}
+
+#[test]
+fn baked_glb_round_trips_slots_and_image_bytes() {
+    let parts = script_parts(
+        "lo = box(2, 1, 1) | mat(\"paint\", color=(0.9, 0.2, 0.1, 0.8), metallic=0.3, roughness=0.4)\nhi = box(1.96, 0.96, 0.96)",
+        &["lo", "hi"],
+    );
+    let mut lo = parts[0].clone();
+    ensure_uvs(&mut lo, 0, 2, 32).expect("uvs");
+    let job = BakeJob {
+        width: 32,
+        height: 32,
+        margin: 2,
+        base_color: Some(BaseColor::Procedural(Procedural::parse("checker(4, a=#d04020, b=#f0e0c0)").expect("expr"))),
+        roughness: Some(Procedural::parse("noise(6) | ramp(0.3, 0.9)").expect("expr")),
+        ao: Some(AoSettings { samples: 8, max_distance: 1.0, offset: 0.0 }),
+        normal_from: Some((&parts[1], NormalBakeSettings { cage: 0.1, depth: None, space: NormalSpace::Tangent })),
+        ..BakeJob::default()
+    };
+    let out = bake(&lo, &job).expect("bake");
+    assign_to_material(&mut lo, "lo", &out).expect("assign");
+
+    let base_png = out.base_color.as_ref().expect("base").to_png().expect("png");
+    let orm_png = out.orm.as_ref().expect("orm").to_png().expect("png");
+    let normal_png = out.normal.as_ref().expect("normal").to_png().expect("png");
+
+    let glb = forma_core::export::write_glb_bytes(&lo, true).expect("glb");
+    let back = forma_core::import::read_glb_bytes(&glb).expect("import");
+    assert_eq!(back.materials.len(), 1);
+    let m = &back.materials[0];
+
+    let base = m.base_color_tex.as_ref().expect("base slot");
+    assert_eq!(base.image.bytes.as_slice(), base_png.as_slice());
+    assert_eq!((base.image.width, base.image.height, base.tex_coord), (32, 32, 0));
+    assert_eq!(base.image.name, "lo_basecolor");
+    let mr = m.metallic_roughness_tex.as_ref().expect("metallic-roughness slot");
+    let ao = m.occlusion_tex.as_ref().expect("occlusion slot");
+    assert_eq!(mr.image.bytes.as_slice(), orm_png.as_slice());
+    assert_eq!(ao.image.hash, mr.image.hash, "ORM image is shared by both slots");
+    assert_eq!(ao.image.name, "lo_orm");
+    let normal = m.normal_tex.as_ref().expect("normal slot");
+    assert_eq!(normal.image.bytes.as_slice(), normal_png.as_slice());
+    assert!(m.emissive_tex.is_none());
+
+    // Factors of baked channels are 1; the rest keep the script's values.
+    assert!(m.color[..3].iter().all(|c| (c - 1.0).abs() < 1e-4), "base color factor {:?}", m.color);
+    assert!((m.color[3] - 0.8).abs() < 1e-4, "alpha kept: {}", m.color[3]);
+    assert!((m.roughness - 1.0).abs() < 1e-6);
+    assert!((m.metallic - 0.3).abs() < 1e-6, "unbaked metallic keeps its factor: {}", m.metallic);
+    assert!((m.normal_scale - 1.0).abs() < 1e-6 && (m.occlusion_strength - 1.0).abs() < 1e-6);
+
+    // The embedded images decode back to the baked pixels, and the UVs survive.
+    let decoded = core_bridge::decode_image(&base.image.bytes).expect("decode");
+    assert_eq!(decoded.data, out.base_color.as_ref().expect("base").data);
+    assert!(back.faces.iter().all(|f| f.uvs.len() == f.verts.len()));
+    // A second export is byte-identical.
+    assert_eq!(glb, forma_core::export::write_glb_bytes(&lo, true).expect("glb"));
+}
+
+#[test]
+fn second_uv_set_bakes_and_exports_with_tex_coord_1() {
+    let mut cube = make_box(1.0, 1.0, 1.0, 0);
+    // Set 1 is never created automatically.
+    let err = ensure_uvs(&mut cube, 1, 2, 32).expect_err("no set 1");
+    assert!(err.contains("set 1"), "{err}");
+    ensure_uvs(&mut cube, 0, 2, 32).expect("uvs");
+    // Use the unwrap as the lightmap set and give set 0 a different, overlapping layout.
+    for f in &mut cube.faces {
+        f.uvs1 = f.uvs.clone();
+        f.uvs = vec![[0.0, 0.0]; f.verts.len()];
+    }
+    assert!(!ensure_uvs(&mut cube, 1, 2, 32).expect("set 1 exists"));
+    let job = BakeJob {
+        uv_set: 1,
+        width: 32,
+        height: 32,
+        margin: 2,
+        ao: Some(AoSettings { samples: 4, max_distance: 0.5, offset: 0.0 }),
+        ..BakeJob::default()
+    };
+    let out = bake(&cube, &job).expect("bake");
+    assert_eq!(out.uv_set, 1);
+    assert!(out.raster.covered > 300);
+    assign_to_material(&mut cube, "cube", &out).expect("assign");
+    let glb = forma_core::export::write_glb_bytes(&cube, true).expect("glb");
+    let back = forma_core::import::read_glb_bytes(&glb).expect("import");
+    let m = &back.materials[0];
+    let ao = m.occlusion_tex.as_ref().expect("occlusion slot");
+    assert_eq!(ao.tex_coord, 1);
+    assert!(m.metallic_roughness_tex.is_none() && m.base_color_tex.is_none());
+    assert!(back.faces.iter().all(|f| f.uvs1.len() == f.verts.len()), "TEXCOORD_1 survives");
 }
 
 #[test]
@@ -398,10 +488,8 @@ fn pipeline_reports_clear_errors() {
     assert!(bake(&cube, &BakeJob { base_color: base(), uv_set: 2, ..BakeJob::default() }).is_err());
     let mut copy = cube.clone();
     assert!(ensure_uvs(&mut copy, 2, 4, 64).is_err());
-    if !core_bridge::UV_SET_1_AVAILABLE {
-        let err = ensure_uvs(&mut copy, 1, 4, 64).expect_err("set 1");
-        assert!(err.contains("set 1"), "{err}");
-    }
+    let err = ensure_uvs(&mut copy, 1, 4, 64).expect_err("set 1");
+    assert!(err.contains("set 1"), "{err}");
     assert!(ensure_uvs(&mut PolyMesh::new(), 0, 4, 64).is_err());
     // Empty high mesh.
     let mut lo = cube;
