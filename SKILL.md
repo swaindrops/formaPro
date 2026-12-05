@@ -27,15 +27,15 @@ Connect `forma-mcp` (native binary) or `npx -y -p forma-3d forma-3d-mcp` (zero-i
 ```
 Exposed tools (4 tools, 900 `o200k` tokens total, Native = WASM parity; optional `--log <path>` JSONL session journal):
 - `eval` — Run transactional `Forma-Pipe` code (`strict: true` auto-rolls back any non-manifold result) and return a delta-first spatial diff (`WT`, `NM`, `g`, `vol`, `bbox`, `size`, tags; collapses unchanged healthy parts on >2-part edits and reports `sync:` staleness when prior renders/exports are outdated). Pass `out: ["preview.png", "scene.glb"]` (plus `scene`, `size`, `view`) to build, render, and export in **1 turn**.
-- `inspect` — Read scene invariants without mutating state, drill into one part (`part: "name"`), run deterministic craftsmanship lint + pairwise contact graph (`lint: true`), or load domain specs (`topic: "deform"|"curves"|"uv"|"remesh"|"scene"`).
+- `inspect` — Read scene invariants without mutating state, drill into one part (`part: "name"`), run deterministic craftsmanship lint + pairwise contact graph (`lint: true`), or load domain specs (`topic: "deform"|"curves"|"uv"|"remesh"|"scene"|"texture"`).
 - `tx` — Instant copy-on-write state control: `checkpoint`, `rollback`, `undo`, `reset`.
-- `export` — Export to `.glb`, `.step`, `.3mf`, `.stl`, `.obj`, `.svg`, `.png` (~2.8 ms studio render), or `.blend` (via local Blender bridge); supports `paths: [...]` batching, `scene: true` multi-part export/render, and `view: "quad|front|back|right|left|top|iso"`.
+- `export` — Export to `.glb`, `.step`, `.3mf`, `.stl`, `.obj`, `.svg`, `.png` (~2.8 ms studio render), or `.blend` (via local Blender bridge); supports `paths: [...]` batching, `scene: true` multi-part export/render, and `view: "quad|front|back|right|left|top|iso|uv|uv1"`.
 
 ### Option B — CLI (single-shot Unix pipes)
 Use either the compiled native binary (`forma`) or the cross-platform npm CLI (`npx -y forma-3d`):
 ```bash
 forma spec                                       # Print ~485-token core language reference
-forma spec --topic deform                        # Load advanced topic: deform | curves | uv | remesh | scene
+forma spec --topic deform                        # Load advanced topic: deform | curves | uv | remesh | scene | texture
 forma spec --gbnf                                # Print GBNF grammar for constrained decoding
 forma lint --json script.forma                   # Deterministic Layer A lint + contact graph
 
@@ -117,7 +117,8 @@ Minimize round-trips and output tokens by treating `Forma-Pipe` as a parametric 
 - **Advanced Topics (load via `forma spec --topic <name>` or MCP `inspect({ topic })`):**
   - `deform`: `solidify(t, offset=-1.0, open_top=false)`, `deform("bend"|"twist"|"taper"|"curve"|"lattice", ...)`
   - `curves`: `bezier([...])`, `nurbs([...])`, `sweep(profile2d, path3d, scale_end=, twist=)`
-  - `uv`: `smooth(angle=35)`, `flat()`, `unwrap()`, `decimate(ratio=)`
+  - `uv`: `smooth(angle=35)`, `flat()`, `unwrap()`, `lightmap()`, `atlas(parts=[..])`, `uv_box|uv_planar|uv_tube|uv_sphere|uv_quads|uv_transform`, `decimate(ratio=)`
+  - `texture`: `mat(name, base="img.png", orm=, normal=, emissive_map=, tile=, wrap=, uv=)` image slots (guide: `docs/texturing.md`)
   - `remesh`: `remesh(voxel_size=)`, `bisect(normal=, offset=)`
   - `scene`: multi-part `--scene` / `scene: true` exports across `.glb`, `.blend`, `.obj`, `.3mf`, `.stl`, `.step`, `.png`, `.svg`
 

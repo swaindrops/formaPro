@@ -12,6 +12,11 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
+#[path = "render_tex.rs"]
+mod tex;
+pub use tex::render_uv_layout_png_bytes;
+use tex::{TexCtx, TexTri, NO_TEX};
+
 thread_local! {
     static RENDER_POOL: RefCell<Framebuffer> = const {
         RefCell::new(Framebuffer {
@@ -469,6 +474,10 @@ impl Framebuffer {
                 b'R' => [0b110, 0b101, 0b110, 0b101, 0b101],
                 b'S' => [0b011, 0b100, 0b010, 0b001, 0b110],
                 b'T' => [0b111, 0b010, 0b010, 0b010, 0b010],
+                b'U' => [0b101, 0b101, 0b101, 0b101, 0b111],
+                b'V' => [0b101, 0b101, 0b101, 0b101, 0b010],
+                b'0' => [0b111, 0b101, 0b101, 0b101, 0b111],
+                b'1' => [0b010, 0b110, 0b010, 0b010, 0b111],
                 _ => [0; 5],
             };
             for (row, &bits) in glyph.iter().enumerate() {
@@ -527,12 +536,16 @@ fn render_views_to_png(
     size: usize,
     views: &[ViewSpec<'_>],
     draw_crosshairs: bool,
+    uv_scale: f64,
 ) -> Result<Vec<u8>, String> {
     if mesh.faces.is_empty() || mesh.verts.is_empty() {
         return Err("cannot render empty mesh".into());
     }
     let size = size.clamp(128, 2048);
     let half = size / 2;
+    // UVs as exported (recipe re-apply, natural UVs); borrowed when there is nothing to fill.
+    let prepared = crate::uv_project::uv_ready_mesh(mesh);
+    let mesh: &PolyMesh = &prepared;
 
     // Pre-extract indexed triangles with face + corner normals & base colors (avoids re-projecting shared verts per face)
     struct RenderTri {
@@ -544,6 +557,8 @@ fn render_views_to_png(
         emissive: [f32; 3],
         alpha: f32,
         double_sided: bool,
+        /// Index into `tex_ctx.tris`, or `NO_TEX`.
+        tex: u32,
     }
 
     let corner_normals = if mesh.smooth_angle_deg.is_some() {
@@ -552,6 +567,7 @@ fn render_views_to_png(
         None
     };
 
+    let mut tex_ctx = TexCtx::build(mesh);
     let mut tris: Vec<RenderTri> = Vec::with_capacity(mesh.faces.len() * 2);
     let mut face_normals: Vec<Vec3> = Vec::with_capacity(mesh.faces.len());
     let mut face_translucent: Vec<bool> = Vec::with_capacity(mesh.faces.len());
@@ -579,6 +595,15 @@ fn render_views_to_png(
             } else {
                 ([0.66, 0.75, 0.86], [0.0, 0.0, 0.0], 1.0, false)
             };
+        let face_tex = match &tex_ctx {
+            Some(ctx) if n.len_sq() > 1e-18 => ctx.face(mesh, fi, n, uv_scale),
+            _ => None,
+        };
+        let tex_alpha = alpha;
+        let alpha = match (&face_tex, &tex_ctx) {
+            (Some(ft), Some(ctx)) if ctx.face_has_alpha(ft) => alpha.min(0.99),
+            _ => alpha,
+        };
         let is_trans = alpha < 0.995;
         face_translucent.push(is_trans);
         let nv_f = f.verts.len();
@@ -593,6 +618,31 @@ fn render_views_to_png(
             }
         }
         if n.len_sq() <= 1e-18 {
+            continue;
+        }
+        if let (Some(ft), Some(ctx)) = (&face_tex, &mut tex_ctx) {
+            for [ca, cb, cc] in mesh.triangulate_face_corners(fi) {
+                let (corner_n, is_smooth) = match corner_normals.as_ref().and_then(|all| all.get(fi)) {
+                    Some(cn) => {
+                        let (n0, n1, n2) = (cn[ca], cn[cb], cn[cc]);
+                        let s = (n0 - n1).len_sq() > 1e-6 || (n0 - n2).len_sq() > 1e-6 || (n0 - n).len_sq() > 1e-6;
+                        ([n0, n1, n2], s)
+                    }
+                    None => ([n, n, n], false),
+                };
+                let tex = ctx.push_tri(ft, [ca, cb, cc], tex_alpha);
+                tris.push(RenderTri {
+                    verts: [f.verts[ca], f.verts[cb], f.verts[cc]],
+                    face_n: n,
+                    corner_n,
+                    is_smooth,
+                    base: base_rgb,
+                    emissive: emissive_rgb,
+                    alpha,
+                    double_sided,
+                    tex,
+                });
+            }
             continue;
         }
         if let Some(ref all_cn) = corner_normals {
@@ -613,6 +663,7 @@ fn render_views_to_png(
                     emissive: emissive_rgb,
                     alpha,
                     double_sided,
+                    tex: NO_TEX,
                 });
             }
         } else {
@@ -626,6 +677,7 @@ fn render_views_to_png(
                     emissive: emissive_rgb,
                     alpha,
                     double_sided,
+                    tex: NO_TEX,
                 });
             }
         }
@@ -716,6 +768,26 @@ fn render_views_to_png(
                     continue;
                 }
                 let flip = if back_facing { -1.0 } else { 1.0 };
+                if t.tex != NO_TEX {
+                    if let Some((ctx, tt)) = tex_ctx.as_ref().and_then(|c| Some((c, c.tris.get(t.tex as usize)?))) {
+                        let lum_at = |nv: Vec3, abs_key: bool| -> f32 {
+                            let nv = nv * flip;
+                            let k = nv.dot(key_dir);
+                            let ndotk = if abs_key { k.abs() } else { k.max(0.0) };
+                            let ndotf = nv.dot(fill_dir).max(0.0);
+                            let hemi = 0.5 + 0.5 * nv.z;
+                            (0.24 + 0.16 * hemi + 0.52 * ndotk + 0.18 * ndotf) as f32
+                        };
+                        let lum = if t.is_smooth {
+                            [lum_at(t.corner_n[0], false), lum_at(t.corner_n[1], false), lum_at(t.corner_n[2], false)]
+                        } else {
+                            [lum_at(t.face_n, true); 3]
+                        };
+                        let tt = TexTri { p: [p0, p1, p2], lum, base: t.base, emissive: t.emissive, tt, blend: false };
+                        fb.raster_tri_tex(ctx, &tt, *vp);
+                    }
+                    continue;
+                }
                 if t.is_smooth {
                     let shade = |nv: Vec3| -> [f32; 3] {
                         let nv = nv * flip;
@@ -773,6 +845,25 @@ fn render_views_to_png(
                     let p0 = proj_verts[t.verts[0]];
                     let p1 = proj_verts[t.verts[1]];
                     let p2 = proj_verts[t.verts[2]];
+                    if t.tex != NO_TEX {
+                        if let Some((ctx, tt)) = tex_ctx.as_ref().and_then(|c| Some((c, c.tris.get(t.tex as usize)?))) {
+                            let lum_at = |nv: Vec3| -> f32 {
+                                let nv = nv * flip;
+                                let ndotk = nv.dot(key_dir).max(0.0);
+                                let ndotf = nv.dot(fill_dir).max(0.0);
+                                let hemi = 0.5 + 0.5 * nv.z;
+                                (0.28 + 0.16 * hemi + 0.48 * ndotk + 0.18 * ndotf) as f32
+                            };
+                            let lum = if t.is_smooth {
+                                [lum_at(t.corner_n[0]), lum_at(t.corner_n[1]), lum_at(t.corner_n[2])]
+                            } else {
+                                [lum_at(t.face_n); 3]
+                            };
+                            let tt = TexTri { p: [p0, p1, p2], lum, base: t.base, emissive: t.emissive, tt, blend: true };
+                            fb.raster_tri_tex(ctx, &tt, *vp);
+                        }
+                        continue;
+                    }
                     let shade = |nv: Vec3| -> [f32; 3] {
                         let nv = nv * flip;
                         let ndotk = nv.dot(key_dir).max(0.0);
@@ -824,6 +915,10 @@ pub fn render_quad_png(mesh: &PolyMesh, path: &Path, size: usize) -> Result<(), 
 /// Render a 2x2 studio contact sheet directly to PNG bytes in memory (<3 ms for 512x512).
 /// Each quadrant independently frames the mesh's exact 2D projected extents so elongated props stay readable.
 pub fn render_quad_png_bytes(mesh: &PolyMesh, size: usize) -> Result<Vec<u8>, String> {
+    render_quad_scaled(mesh, size, 1.0)
+}
+
+fn render_quad_scaled(mesh: &PolyMesh, size: usize, uv_scale: f64) -> Result<Vec<u8>, String> {
     let size = size.clamp(128, 2048);
     let half = size / 2;
     let views: [ViewSpec<'_>; 4] = [
@@ -836,58 +931,60 @@ pub fn render_quad_png_bytes(mesh: &PolyMesh, size: usize) -> Result<Vec<u8>, St
             (half as i32, half as i32, size as i32, size as i32),
         ),
     ];
-    render_views_to_png(mesh, size, &views, true)
+    render_views_to_png(mesh, size, &views, true, uv_scale)
 }
 
-/// Render a named view (`quad`, `front`, `back`, `right`, `left`, `top`, `iso`) directly to PNG bytes.
+/// UV set shown by a UV layout view name (`uv`/`uv0` -> 0, `uv1` -> 1), `None` for camera views.
+pub fn uv_view_set(view: &str) -> Option<u8> {
+    match view.to_ascii_lowercase().as_str() {
+        "uv" | "uv0" => Some(0),
+        "uv1" => Some(1),
+        _ => None,
+    }
+}
+
+/// Render a named view (`quad`, `front`, `back`, `right`, `left`, `top`, `iso`, or the UV
+/// layout views `uv` / `uv1`) directly to PNG bytes. Textured faces without UVs use the export
+/// box projection at 1 repeat per model unit; see [`render_view_png_bytes_with_unit`].
 pub fn render_view_png_bytes(mesh: &PolyMesh, size: usize, view: &str) -> Result<Vec<u8>, String> {
+    render_view_scaled(mesh, size, view, 1.0)
+}
+
+/// [`render_view_png_bytes`] for a model in `unit`: the box-projection fallback for textured
+/// faces without UVs repeats once per metre, matching the GLB exporter.
+pub fn render_view_png_bytes_with_unit(
+    mesh: &PolyMesh,
+    size: usize,
+    view: &str,
+    unit: crate::units::Unit,
+) -> Result<Vec<u8>, String> {
+    render_view_scaled(mesh, size, view, unit.meters_per_unit())
+}
+
+fn render_view_scaled(mesh: &PolyMesh, size: usize, view: &str, uv_scale: f64) -> Result<Vec<u8>, String> {
     let size = size.clamp(128, 2048);
     let vp = (0, 0, size as i32, size as i32);
+    if let Some(set) = uv_view_set(view) {
+        return render_uv_layout_png_bytes(&[mesh], size, set);
+    }
+    let one = |label: &'static str, dir: Vec3, up: Vec3| {
+        render_views_to_png(mesh, size, &[(label, OrthoCam::from_dir(dir, up), vp)], false, uv_scale)
+    };
     match view.to_ascii_lowercase().as_str() {
-        "quad" | "all" => render_quad_png_bytes(mesh, size),
-        "front" | "f" => render_views_to_png(
-            mesh,
-            size,
-            &[("FRONT", OrthoCam::from_dir(Vec3::new(0.0, 1.0, 0.0), Vec3::Z), vp)],
-            false,
-        ),
-        "back" | "b" => render_views_to_png(
-            mesh,
-            size,
-            &[("BACK", OrthoCam::from_dir(Vec3::new(0.0, -1.0, 0.0), Vec3::Z), vp)],
-            false,
-        ),
-        "right" | "r" => render_views_to_png(
-            mesh,
-            size,
-            &[("RIGHT", OrthoCam::from_dir(Vec3::new(-1.0, 0.0, 0.0), Vec3::Z), vp)],
-            false,
-        ),
-        "left" | "l" => render_views_to_png(
-            mesh,
-            size,
-            &[("LEFT", OrthoCam::from_dir(Vec3::new(1.0, 0.0, 0.0), Vec3::Z), vp)],
-            false,
-        ),
-        "top" | "t" => render_views_to_png(
-            mesh,
-            size,
-            &[("TOP", OrthoCam::from_dir(Vec3::new(0.0, 0.0, -1.0), Vec3::Y), vp)],
-            false,
-        ),
-        "iso" | "hero" => render_views_to_png(
-            mesh,
-            size,
-            &[("ISO", OrthoCam::from_dir(Vec3::new(-1.0, 1.0, -0.78), Vec3::Z), vp)],
-            false,
-        ),
+        "quad" | "all" => render_quad_scaled(mesh, size, uv_scale),
+        "front" | "f" => one("FRONT", Vec3::new(0.0, 1.0, 0.0), Vec3::Z),
+        "back" | "b" => one("BACK", Vec3::new(0.0, -1.0, 0.0), Vec3::Z),
+        "right" | "r" => one("RIGHT", Vec3::new(-1.0, 0.0, 0.0), Vec3::Z),
+        "left" | "l" => one("LEFT", Vec3::new(1.0, 0.0, 0.0), Vec3::Z),
+        "top" | "t" => one("TOP", Vec3::new(0.0, 0.0, -1.0), Vec3::Y),
+        "iso" | "hero" => one("ISO", Vec3::new(-1.0, 1.0, -0.78), Vec3::Z),
         other => Err(format!(
-            "unknown render view '{other}' (expected quad|front|back|right|left|top|iso)"
+            "unknown render view '{other}' (expected quad|front|back|right|left|top|iso|uv|uv1)"
         )),
     }
 }
 
-/// Render a named view (`quad`, `front`, `back`, `right`, `left`, `top`, `iso`) to a PNG file.
+/// Render a named view (`quad`, `front`, `back`, `right`, `left`, `top`, `iso`, `uv`, `uv1`) to a PNG file.
 pub fn render_view_png(mesh: &PolyMesh, path: &Path, size: usize, view: &str) -> Result<(), String> {
     let bytes = render_view_png_bytes(mesh, size, view)?;
     let f = File::create(path).map_err(|e| format!("create {}: {e}", path.display()))?;
@@ -1147,7 +1244,13 @@ impl BitWriter {
 /// Zero-dependency pure-Rust L1-streaming PNG encoder (2-row ring buffer = ~3 KB instead of 786 KB!).
 /// Combines PNG Sub-filter + RFC 1951 Fixed-Huffman LZ77/RLE + incremental Adler-32 in one L1-hot pass.
 fn encode_png_rgb(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
-    let row_len = (w as usize) * 3;
+    encode_png_bpp(w, h, rgb, 3, 2)
+}
+
+/// Shared 8-bit PNG encoder: `bpp` bytes per pixel (3 = RGB, 4 = RGBA), `color_type` per the PNG spec.
+/// Callers guarantee `w > 0`, `h > 0` and `rgb.len() >= w * h * bpp`.
+pub(crate) fn encode_png_bpp(w: u32, h: u32, rgb: &[u8], bpp: usize, color_type: u8) -> Vec<u8> {
+    let row_len = (w as usize) * bpp;
     let stride = 1 + row_len;
     let raw_len = (h as usize) * stride;
     let check_stride = stride <= 32768;
@@ -1170,11 +1273,11 @@ fn encode_png_rgb(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
         cur_row[0] = 1u8;
         let off = y * row_len;
         let src_row = &rgb[off..off + row_len];
-        cur_row[1..4].copy_from_slice(&src_row[0..3]);
-        for ((d, &cur), &left) in cur_row[4..]
+        cur_row[1..1 + bpp].copy_from_slice(&src_row[0..bpp]);
+        for ((d, &cur), &left) in cur_row[1 + bpp..]
             .iter_mut()
-            .zip(&src_row[3..])
-            .zip(&src_row[..row_len - 3])
+            .zip(&src_row[bpp..])
+            .zip(&src_row[..row_len - bpp])
         {
             *d = cur.wrapping_sub(left);
         }
@@ -1296,7 +1399,7 @@ fn encode_png_rgb(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
     ihdr[0..4].copy_from_slice(&w.to_be_bytes());
     ihdr[4..8].copy_from_slice(&h.to_be_bytes());
     ihdr[8] = 8; // bit depth
-    ihdr[9] = 2; // color type 2 = truecolor RGB
+    ihdr[9] = color_type; // 2 = truecolor RGB, 6 = RGBA
     ihdr[10] = 0; // compression
     ihdr[11] = 0; // filter
     ihdr[12] = 0; // interlace
@@ -1522,7 +1625,7 @@ const fn make_crc32_table() -> [u32; 256] {
 
 const CRC32_TABLE: [u32; 256] = make_crc32_table();
 
-fn crc32(tag: &[u8; 4], data: &[u8]) -> u32 {
+pub(crate) fn crc32(tag: &[u8; 4], data: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
     for &b in tag.iter().chain(data.iter()) {
         crc = CRC32_TABLE[((crc ^ b as u32) & 0xFF) as usize] ^ (crc >> 8);

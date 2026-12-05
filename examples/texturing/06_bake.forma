@@ -1,0 +1,6 @@
+# Two parts to bake with forma-tex: a brick wall and a wooden stump.
+# The baker unwraps a part that has no UVs. Procedurals are evaluated in 3D model
+# coordinates, so the pattern is seamless across UV cuts. The stump sits on the origin
+# because the wood rings are centered on the Z axis through (0,0,0).
+wall = box(2, 0.3, 1.2, z0=0) | bevel(all, 0.02) | move(-2, 0, 0)
+stump = cyl(0.45, 0.6, z0=0, segs=48) | bevel(top_rim, 0.03)

@@ -38,7 +38,7 @@ function buildToolsSchema(specPipe) {
           size: { type: "integer" },
           view: {
             type: "string",
-            enum: ["quad", "front", "back", "right", "left", "top", "iso"],
+            enum: ["quad", "front", "back", "right", "left", "top", "iso", "uv", "uv1"],
           },
         },
         required: ["code"],
@@ -52,7 +52,7 @@ function buildToolsSchema(specPipe) {
         properties: {
           topic: {
             type: "string",
-            enum: ["deform", "curves", "uv", "remesh", "scene"],
+            enum: ["deform", "curves", "uv", "remesh", "scene", "texture"],
             description: "Spec topic.",
           },
           part: { type: "string" },
@@ -83,7 +83,7 @@ function buildToolsSchema(specPipe) {
           part: { type: "string" },
           scene: { type: "boolean", description: "All parts." },
           size: { type: "integer", description: "PNG px." },
-          view: { type: "string", description: "quad|front|back|right|left|top|iso" },
+          view: { type: "string", description: "quad|front|back|right|left|top|iso|uv|uv1" },
         },
       },
     },
@@ -224,8 +224,10 @@ function multiPartSingleExportNote(session, part, isScene) {
 
 async function preloadLocalAssets(session, code) {
   const re = /\b(?:load|import)\s*\(\s*(?:(?:path|file)\s*=\s*)?["']([^"']+)["']/g;
+  // mat(...) image maps: base=, mr=, orm=, normal=, ao=, emissive_map=
+  const reTex = /\b(?:base|mr|orm|normal|ao|emissive_map)\s*=\s*["']([^"']+\.(?:png|jpe?g))["']/gi;
   const seen = new Set();
-  for (const m of code.matchAll(re)) {
+  for (const m of [...code.matchAll(re), ...code.matchAll(reTex)]) {
     const key = m[1].trim();
     if (!key || seen.has(key)) continue;
     seen.add(key);

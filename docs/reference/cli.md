@@ -31,7 +31,7 @@ Forma ships two command-line executables backed by the same `forma-lang` and `fo
 | `--scene` | Disabled | Yes | Yes | Export/render/draw ALL named parts together (`.glb`/`.blend` nodes, multi-object `.obj`/`.3mf`, multi-solid `.step`, combined `.stl`, and full-scene `.png`/`.svg`). Without `--scene`, only the last-modified part exports (a stderr `NOTE:` warns when `parts > 1`). |
 | `--out`, `-o <path>` | None | Yes | Yes | Export mesh (`.glb`, `.obj`, `.stl`, `.3mf`, `.step`, `.blend` via Blender bridge). |
 | `--render <path.png>` | None | Yes | Yes | Render PNG preview alongside `eval`. |
-| `--view <view>` | `quad` | Yes | Yes | Camera view for `--render` / `render`: `quad`, `front`, `back`, `right`, `left`, `top`, `iso`. |
+| `--view <view>` | `quad` | Yes | Yes | Camera view for `--render` / `render`: `quad`, `front`, `back`, `right`, `left`, `top`, `iso`, or the UV layout views `uv` / `uv1`. |
 | `--size <px>` | `512` | Yes | Yes | Output PNG dimension in pixels (`quad` renders 4-view preview at `size`). |
 | `--draw <path.svg>` | None | Yes | Yes | Emit 3-view orthographic SVG engineering drawing. |
 | `[file\|-]` | stdin | Yes | Yes | Script file path; reads stdin when omitted or `-`. |
@@ -40,8 +40,8 @@ Forma ships two command-line executables backed by the same `forma-lang` and `fo
 
 ### `render`
 
-- Native: `forma render [--dialect pipe|compact] [--unit m|cm|mm|um|in|ft] [--scene] [--view quad|front|back|right|left|top|iso] [--size 512] --out preview.png [file|-]`
-- WASM: `forma-3d render [--dialect pipe|compact] [--unit m|cm|mm|um|in|ft] [--scene] [--view quad|front|back|right|left|top|iso] [--size 512] --out preview.png [file|-]`
+- Native: `forma render [--dialect pipe|compact] [--unit m|cm|mm|um|in|ft] [--scene] [--view quad|front|back|right|left|top|iso|uv|uv1] [--size 512] --out preview.png [file|-]`
+- WASM: `forma-3d render [--dialect pipe|compact] [--unit m|cm|mm|um|in|ft] [--scene] [--view quad|front|back|right|left|top|iso|uv|uv1] [--size 512] --out preview.png [file|-]`
 
 ### `draw`
 
@@ -50,7 +50,13 @@ Forma ships two command-line executables backed by the same `forma-lang` and `fo
 
 ### `spec`
 
-- Both CLIs: `spec [--dialect pipe|compact] [--topic <deform|curves|uv|normals|remesh|scene>] [--gbnf]` (also accepts topic as a positional argument, e.g. `forma spec deform`).
+- Both CLIs: `spec [--dialect pipe|compact] [--topic <deform|curves|uv|normals|remesh|scene|texture>] [--gbnf]` (also accepts topic as a positional argument, e.g. `forma spec deform`).
+
+### `forma-tex` (opt-in baker)
+
+`forma-tex bake <script.forma|-> --part <name> [--uv-set 0|1] [--size N|WxH] [--margin px] [--base EXPR] [--roughness EXPR] [--metallic EXPR] [--box-image FILE --box-scale U --box-blend 0..1] [--ao k=v,...] [--normal-from PART --cage D] [--object-normal] [--position] [--images-dir DIR] [--out model.glb]`
+
+Built with `cargo build --release -p forma-tex` (not a default member; native only). Needs `--images-dir` or `--out`. Exit codes: `0` ok, `1` runtime error, `2` usage error. Details in [Texture mapping](../texturing.md#baking-with-forma-tex) and [`crates/forma-tex/README.md`](../../crates/forma-tex/README.md). Image paths in scripts resolve against the working directory, and `--no-fs` blocks reading them.
 
 ## Exit codes
 
@@ -75,7 +81,7 @@ Forma ships two command-line executables backed by the same `forma-lang` and `fo
 | `Forma-Pipe` and `Forma-DSL` evaluation | Yes | Yes | Identical `forma-lang` and `forma-core` code. |
 | In-script `units("mm")` declaration | Yes | Yes | Portable across every runtime surface. |
 | CLI `--unit` / `-u` flag | Yes | Yes | Sets initial unit before evaluating the script. |
-| CLI `--view` single-angle PNG flag | Yes | Yes | Both CLIs support `quad`, `front`, `back`, `right`, `left`, `top`, `iso`. |
+| CLI `--view` single-angle PNG flag | Yes | Yes | Both CLIs support `quad`, `front`, `back`, `right`, `left`, `top`, `iso`, `uv`, `uv1`. |
 | `.glb`, `.step`, `.3mf`, `.stl`, `.obj`, `.png`, `.svg` | Yes | Yes | Identical exporters and software rasterizer. |
 | `.blend` stock-Blender bridge export | Yes | Yes (Node CLI/MCP) | Uses local Blender (`BLENDER_BIN` or `blender` on `PATH`). |
 | Built-in `mcp` subcommand | Separate binary (`forma-mcp`) | Yes (`forma-3d mcp`) | Native builds separate `forma` and `forma-mcp` binaries. |

@@ -302,7 +302,7 @@ fn handle_eval(body: &[u8]) -> HttpResponse {
     };
     let inv = MeshInvariants::compute(&mesh);
     let out_bytes = match format.as_str() {
-        "png" => forma_core::render::render_quad_png_bytes(&mesh, size),
+        "png" => forma_core::render::render_view_png_bytes_with_unit(&mesh, size, "quad", scene.unit),
         "svg" => forma_core::render::render_blueprint_svg_string_with_unit(&mesh, part.unwrap_or("FORMA PART"), scene.unit)
             .map(|s| s.into_bytes()),
         other => scene.export_mesh_bytes(&mesh, other),
@@ -404,7 +404,7 @@ fn handle_process(body: &[u8]) -> HttpResponse {
     };
     let inv = MeshInvariants::compute(&mesh);
     let out_bytes = match out_fmt.as_str() {
-        "png" => forma_core::render::render_quad_png_bytes(&mesh, size),
+        "png" => forma_core::render::render_view_png_bytes_with_unit(&mesh, size, "quad", out_unit),
         "svg" => forma_core::render::render_blueprint_svg_string_with_unit(&mesh, "PROCESSED ITEM", out_unit)
             .map(|s| s.into_bytes()),
         other => forma_core::export::export_mesh_bytes_with_unit(&mesh, other, out_unit),

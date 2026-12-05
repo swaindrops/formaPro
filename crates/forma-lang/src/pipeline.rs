@@ -18,6 +18,9 @@ use std::f64::consts::PI;
 struct ArgNames {
     pos: Vec<Option<String>>,
     kw: HashMap<String, String>,
+    /// Identifier names inside a literal list argument (`parts=[a, b]`), keyed by keyword
+    /// or by `#<positional index>`; lets scene-level ops write back to the named parts.
+    lists: HashMap<String, Vec<String>>,
 }
 
 type ParsedCallArgs = (Vec<Val>, HashMap<String, Val>, ArgNames);
@@ -368,6 +371,7 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "bezier" => 2,
         "nurbs" | "bspline" => 3,
         "clearance" | "section" => 2,
+        "atlas" => 1,
         "features" | "facts" => 1,
         "checkpoint" | "rollback" | "del" | "remove" | "units" | "unit" => 1,
         "undo" => 0,
@@ -410,7 +414,10 @@ fn max_pipe_positional(op_name: &str) -> Option<usize> {
         "pattern_linear" | "array" | "pattern_radial" | "radial" => 3,
         "decimate" | "lod" | "remesh" | "group" => 1,
         "flat" => 0,
-        "smooth" | "unwrap" | "uv" => 2,
+        "smooth" | "unwrap" | "uv" | "lightmap" => 2,
+        "uv_planar" | "uv_tube" => 2,
+        "uv_box" | "uv_sphere" | "uv_transform" => 1,
+        "uv_quads" => 0,
         "solidify" | "deform" | "bisect" => 3,
         _ => return None,
     })
@@ -431,7 +438,7 @@ fn check_positional_count(n: usize, max: Option<usize>, allowed_kw: Option<&[&st
 const CALL_NAMES: &[&str] = &[
     "box", "cyl", "cylinder", "prism", "cone", "frustum", "sphere", "torus", "revolve", "arc_tube", "tube", "extrude2d",
     "pipe", "hollow_cyl", "loft", "sheet", "thread", "helix", "sweep", "text3d", "text", "gear", "load", "import", "load_scene", "load_solid", "bezier", "nurbs",
-    "bspline", "clearance", "section", "features", "facts", "checkpoint", "rollback", "undo", "units", "unit", "del", "remove", "group", "inst", "instance", "sqrt", "sin",
+    "bspline", "clearance", "section", "atlas", "features", "facts", "checkpoint", "rollback", "undo", "units", "unit", "del", "remove", "group", "inst", "instance", "sqrt", "sin",
     "cos", "tan", "asin", "acos", "atan", "atan2", "abs", "deg", "rad",
 ];
 
@@ -439,7 +446,8 @@ const PIPE_OP_NAMES: &[&str] = &[
     "add", "union", "cut", "sub", "diff", "intersect", "bevel", "shell", "extrude", "inset", "subsurf",
     "subdiv", "move", "translate", "rot", "rotate", "scale", "align_z0", "align", "on", "place_on", "mat", "material",
     "color", "mirror", "pattern_linear", "array", "pattern_radial", "radial", "decimate", "lod", "smooth", "flat",
-    "solidify", "deform", "unwrap", "uv", "remesh", "bisect", "group",
+    "solidify", "deform", "unwrap", "uv", "lightmap", "remesh", "bisect", "group", "uv_planar", "uv_box", "uv_tube", "uv_sphere",
+    "uv_quads", "uv_transform",
 ];
 
 /// " — did you mean 'x'?" for the closest known name, plus the full list of accepted names.
@@ -511,6 +519,7 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "bezier" => &["points", "pts", "segs", "segments"],
         "nurbs" | "bspline" => &["points", "pts", "degree", "deg", "segs", "segments", "weights"],
         "clearance" => &["a", "b"],
+        "atlas" => &["parts", "set", "res", "pad", "texels", "angle", "reuse"],
         "section" => &["part", "p", "z"],
         "features" | "facts" => &["part", "p"],
         "checkpoint" | "rollback" | "del" | "remove" => &["name", "tag"],
@@ -569,6 +578,20 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
             "double_sided",
             "faces",
             "tag",
+            "base",
+            "mr",
+            "orm",
+            "normal",
+            "normal_scale",
+            "ao",
+            "ao_strength",
+            "emissive_map",
+            "tile",
+            "offset",
+            "rotate",
+            "wrap",
+            "filter",
+            "uv",
         ],
         "mirror" => &["axis", "union"],
         "pattern_linear" | "array" => &["count", "n", "step", "union"],
@@ -577,7 +600,13 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         "smooth" => &["angle", "weighted"],
         "solidify" => &["t", "thickness", "offset", "open_top"],
         "deform" => &["mode", "axis", "path", "corners", "angle", "factor", "subdivs"],
-        "unwrap" | "uv" => &["angle", "margin"],
+        "unwrap" | "uv" => &["angle", "margin", "set", "seams", "res", "pad", "texels"],
+        "lightmap" => &["res", "pad"],
+        "uv_planar" | "uv_tube" => &["axis", "scale", "fit", "origin", "faces", "set"],
+        "uv_box" => &["scale", "fit", "origin", "faces", "set"],
+        "uv_sphere" => &["axis", "origin", "faces", "set"],
+        "uv_quads" => &["faces", "set"],
+        "uv_transform" => &["tile", "offset", "rotate", "faces", "set"],
         "remesh" => &["voxel_size", "size"],
         "bisect" => &["normal", "offset", "clear_inner"],
         "group" => &["path", "name"],
@@ -614,6 +643,119 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
+    /// Texture keywords of `mat(...)`: image slots plus one shared sampler/transform.
+    /// `explicit` = whether color, metallic and roughness were given by the caller.
+    fn apply_mat_textures(
+        &self,
+        mat: &mut forma_core::Material,
+        kw: &HashMap<String, Val>,
+        explicit: [bool; 3],
+        ctx: &str,
+    ) -> Result<(), String> {
+        use forma_core::{Filter, TexTransform, TextureRef, Wrap};
+        const SLOTS: [&str; 6] = ["base", "mr", "orm", "normal", "ao", "emissive_map"];
+        if !SLOTS.iter().any(|k| kw.contains_key(*k)) {
+            for k in ["tile", "offset", "rotate", "wrap", "filter", "uv", "normal_scale", "ao_strength"] {
+                if kw.contains_key(k) {
+                    return Err(format!("{ctx}: '{k}=' needs an image map (base=, mr=, orm=, normal=, ao= or emissive_map=)"));
+                }
+            }
+            return Ok(());
+        }
+        let pair = |key: &str| -> Result<Option<[f32; 2]>, String> {
+            match kw.get(key) {
+                None => Ok(None),
+                Some(Val::Num(n)) => Ok(Some([*n as f32, *n as f32])),
+                Some(Val::List(items)) if items.len() == 2 => {
+                    Ok(Some([items[0].as_num(ctx)? as f32, items[1].as_num(ctx)? as f32]))
+                }
+                Some(_) => Err(format!("{ctx}: {key}= expects a number or (u, v)")),
+            }
+        };
+        let tile = pair("tile")?;
+        let offset = match kw.get("offset") {
+            Some(Val::Num(_)) => return Err(format!("{ctx}: offset= expects (u, v)")),
+            _ => pair("offset")?,
+        };
+        let rotate = kw.get("rotate").map(|v| v.as_num(ctx)).transpose()?;
+        let transform = if tile.is_some() || offset.is_some() || rotate.is_some() {
+            let t = TexTransform {
+                offset: offset.unwrap_or([0.0, 0.0]),
+                rotation: (rotate.unwrap_or(0.0).to_radians()) as f32,
+                scale: tile.unwrap_or([1.0, 1.0]),
+            };
+            if !(t.offset.iter().chain(t.scale.iter()).all(|x| x.is_finite()) && t.rotation.is_finite()) {
+                return Err(format!("{ctx}: tile/offset/rotate must be finite"));
+            }
+            if t.scale.contains(&0.0) {
+                return Err(format!("{ctx}: tile must be non-zero"));
+            }
+            Some(t)
+        } else {
+            None
+        };
+        let wrap = match kw.get("wrap").map(|v| v.as_str(ctx)).transpose()? {
+            None | Some("repeat") => Wrap::Repeat,
+            Some("clamp") => Wrap::Clamp,
+            Some("mirror") => Wrap::Mirror,
+            Some(o) => return Err(format!("{ctx}: wrap='{o}' (use repeat|clamp|mirror)")),
+        };
+        let filter = match kw.get("filter").map(|v| v.as_str(ctx)).transpose()? {
+            None | Some("linear") => Filter::Linear,
+            Some("nearest") => Filter::Nearest,
+            Some(o) => return Err(format!("{ctx}: filter='{o}' (use linear|nearest)")),
+        };
+        let tex_coord = match kw.get("uv").map(|v| v.as_num(ctx)).transpose()? {
+            None => 0u8,
+            Some(0.0) => 0,
+            Some(1.0) => 1,
+            Some(n) => return Err(format!("{ctx}: uv={n} (use 0 or 1)")),
+        };
+        let tex = |key: &str| -> Result<Option<TextureRef>, String> {
+            let Some(v) = kw.get(key) else { return Ok(None) };
+            let path = v.as_str(ctx)?;
+            let image = self.scene.load_image(path).map_err(|e| format!("{ctx}: {key}=: {e}"))?;
+            Ok(Some(TextureRef { image, tex_coord, wrap_s: wrap, wrap_t: wrap, filter, transform }))
+        };
+        mat.base_color_tex = tex("base")?;
+        mat.metallic_roughness_tex = tex("mr")?;
+        mat.normal_tex = tex("normal")?;
+        mat.occlusion_tex = tex("ao")?;
+        mat.emissive_tex = tex("emissive_map")?;
+        if let Some(orm) = tex("orm")? {
+            if mat.metallic_roughness_tex.is_some() || mat.occlusion_tex.is_some() {
+                return Err(format!("{ctx}: orm= already sets mr= and ao="));
+            }
+            mat.metallic_roughness_tex = Some(orm.clone());
+            mat.occlusion_tex = Some(orm);
+        }
+        // glTF multiplies factors by the maps: neutral defaults unless set explicitly.
+        if mat.base_color_tex.is_some() && !explicit[0] {
+            mat.color = [1.0, 1.0, 1.0, mat.color[3]];
+        }
+        if mat.metallic_roughness_tex.is_some() {
+            if !explicit[1] {
+                mat.metallic = 1.0;
+            }
+            if !explicit[2] {
+                mat.roughness = 1.0;
+            }
+        }
+        if mat.emissive_tex.is_some() && !kw.contains_key("emissive") {
+            mat.emissive = [1.0, 1.0, 1.0];
+        }
+        if let Some(n) = kw.get("normal_scale") {
+            mat.normal_scale = n.as_num(ctx)? as f32;
+            if !mat.normal_scale.is_finite() {
+                return Err(format!("{ctx}: normal_scale must be finite"));
+            }
+        }
+        if let Some(n) = kw.get("ao_strength") {
+            mat.occlusion_strength = (n.as_num(ctx)? as f32).clamp(0.0, 1.0);
+        }
+        Ok(())
+    }
+
     fn enter(&mut self) -> Result<(), String> {
         self.depth += 1;
         if self.depth > MAX_PARSE_DEPTH {
@@ -1255,6 +1397,23 @@ impl<'a> Parser<'a> {
         Ok((pos, kw))
     }
 
+    /// Names in a just-parsed `[ident, ident, ...]` literal spanning `toks[start..self.pos]`.
+    fn ident_list_names(&self, start: usize) -> Option<Vec<String>> {
+        let toks = self.toks.get(start..self.pos)?;
+        if toks.len() < 3 || !matches!(toks[0].0, Tok::LBracket) || !matches!(toks[toks.len() - 1].0, Tok::RBracket) {
+            return None;
+        }
+        let mut out = Vec::new();
+        for (i, t) in toks[1..toks.len() - 1].iter().enumerate() {
+            match (&t.0, i % 2) {
+                (Tok::Ident(id), 0) => out.push(id.clone()),
+                (Tok::Comma, 1) => {}
+                _ => return None,
+            }
+        }
+        Some(out)
+    }
+
     fn parse_call_args_named(&mut self) -> Result<ParsedCallArgs, String> {
         self.expect(&Tok::LParen)?;
         let mut pos_args = Vec::new();
@@ -1272,6 +1431,9 @@ impl<'a> Parser<'a> {
                             names.kw.insert(k.clone(), id.clone());
                         }
                     }
+                    if let Some(ids) = self.ident_list_names(arg_start) {
+                        names.lists.insert(k.clone(), ids);
+                    }
                     kw_args.insert(k, v);
                 } else {
                     let arg_start = self.pos;
@@ -1285,6 +1447,9 @@ impl<'a> Parser<'a> {
                     } else {
                         None
                     };
+                    if let Some(ids) = self.ident_list_names(arg_start) {
+                        names.lists.insert(format!("#{}", pos_args.len()), ids);
+                    }
                     pos_args.push(v);
                     names.pos.push(arg_name);
                 }
@@ -1417,6 +1582,7 @@ impl<'a> Parser<'a> {
                 self.scene.push_note(rep.summary(a_name, b_name));
                 return Ok(Val::Num(rep.min_distance));
             }
+            "atlas" => return self.eval_atlas(&pos, &kw, arg_names, &ctx),
             "section" => {
                 let (m, part_name) = if let Some(v) = pos.first() {
                     (v.as_mesh(&ctx)?, arg_names.pos.first().and_then(|o| o.as_deref()).unwrap_or("part"))
@@ -1639,7 +1805,8 @@ impl<'a> Parser<'a> {
             | "pattern_linear" | "pattern_radial" | "array" | "radial"
             | "mat" | "material" | "color"
             | "decimate" | "lod" | "smooth" | "flat" | "solidify" | "deform"
-            | "unwrap" | "uv" | "remesh" | "bisect" => {
+            | "unwrap" | "uv" | "lightmap" | "remesh" | "bisect" | "uv_planar" | "uv_box" | "uv_tube"
+            | "uv_sphere" | "uv_quads" | "uv_transform" => {
                 if pos.is_empty() {
                     return Err(format!("{ctx}: requires target mesh as first argument (or use `mesh | {name}(...)`)"));
                 }
@@ -2033,8 +2200,18 @@ impl<'a> Parser<'a> {
         kw: HashMap<String, Val>,
         line: usize,
     ) -> Result<PolyMesh, String> {
-        self.apply_pipe_op_inner(mesh, op_name, pos, kw, line)
-            .map_err(|err| attach_topic_usage_hint(op_name, err))
+        // Geometry ops rebuild faces (dropping UVs and the recorded projections); keep the
+        // recipe so export can re-project the faces they produced.
+        let recipe = if mesh.uv_recipe.is_empty() { None } else { Some(mesh.uv_recipe.clone()) };
+        let mut out = self
+            .apply_pipe_op_inner(mesh, op_name, pos, kw, line)
+            .map_err(|err| attach_topic_usage_hint(op_name, err))?;
+        if let Some(r) = recipe {
+            if out.uv_recipe.is_empty() && !out.faces.is_empty() {
+                out.uv_recipe = r;
+            }
+        }
+        Ok(out)
     }
 
     fn apply_pipe_op_inner(
@@ -2058,7 +2235,40 @@ impl<'a> Parser<'a> {
                     "intersect" => BoolOp::Intersect,
                     _ => BoolOp::Difference,
                 };
-                let other_mesh = pos.first().or_else(|| kw.get("other")).ok_or(format!("{ctx}: missing operand"))?.as_mesh(&ctx)?;
+                let mut other_mesh = pos.first().or_else(|| kw.get("other")).ok_or(format!("{ctx}: missing operand"))?.as_mesh(&ctx)?;
+                // Lineage ids are per mesh (both operands number from 1) and the boolean keeps
+                // both, so a recorded `faces=<selector>` projection of one operand would also
+                // re-apply to the other's faces. Renumber the tool above the part's ids first.
+                let lineage_scoped = |m: &PolyMesh| m.uv_recipe.iter().any(|op| matches!(op.faces(), forma_core::UvFaces::Lineage(_)));
+                if lineage_scoped(&mesh) || (kind == BoolOp::Union && !other_mesh.uv_recipe.is_empty()) {
+                    other_mesh.shift_lineage_above(mesh.max_face_lineage());
+                }
+                // Union keeps the tool's recorded projections too (cut/intersect only keep the part's).
+                // Like `PolyMesh::append_mesh`, each side's `All` projections are narrowed to that
+                // side's faces so they do not spill onto the other operand.
+                let union_recipe: Option<Vec<forma_core::UvOp>> = if kind == BoolOp::Union && !other_mesh.uv_recipe.is_empty() {
+                    let scoped = |m: &PolyMesh| -> Vec<forma_core::UvOp> {
+                        let mut ids: Vec<_> = m.faces.iter().map(|f| f.lineage).collect();
+                        ids.sort_unstable();
+                        ids.dedup();
+                        let mut ops = m.uv_recipe.clone();
+                        for op in &mut ops {
+                            if matches!(op.faces(), forma_core::UvFaces::All) {
+                                *op.faces_mut() = forma_core::UvFaces::Lineage(ids.clone());
+                            }
+                        }
+                        ops
+                    };
+                    let mut ops = scoped(&mesh);
+                    for op in scoped(&other_mesh) {
+                        if !ops.contains(&op) {
+                            ops.push(op);
+                        }
+                    }
+                    Some(ops)
+                } else {
+                    None
+                };
                 let placements = if let Some(at) = kw.get("at") {
                     let pts = at.as_vec3_list(&ctx)?;
                     if pts.len() > MAX_BATCH_POINTS {
@@ -2088,6 +2298,13 @@ impl<'a> Parser<'a> {
                     }
                     mesh = forma_core::boolean::boolean_op(&mesh, &inst, kind, None, op_id)
                         .map_err(|e| format!("{ctx}: {e}"))?;
+                }
+                // A boolean that fell back to a plain merge (disjoint operands) has already
+                // combined and renumbered the recipes; otherwise the result carries none yet.
+                if let Some(ops) = union_recipe {
+                    if mesh.uv_recipe.is_empty() && !mesh.faces.is_empty() {
+                        mesh.uv_recipe = ops;
+                    }
                 }
                 Ok(mesh)
             }
@@ -2283,7 +2500,7 @@ impl<'a> Parser<'a> {
                     .transpose()?
                     .unwrap_or(false);
                 let tag_filter = kw.get("faces").or_else(|| kw.get("tag")).map(|v| v.as_str(&ctx)).transpose()?;
-                let mat = forma_core::Material {
+                let mut mat = forma_core::Material {
                     name: mname,
                     color: rgba,
                     metallic: metallic.clamp(0.0, 1.0),
@@ -2293,7 +2510,14 @@ impl<'a> Parser<'a> {
                     transmission: transmission.clamp(0.0, 1.0),
                     ior: ior.clamp(1.0, 3.0),
                     double_sided,
+                    ..Default::default()
                 };
+                let explicit = [
+                    kw.contains_key("color") || pos.get(1).is_some(),
+                    kw.contains_key("metallic") || kw.contains_key("m") || pos.get(2).is_some(),
+                    kw.contains_key("roughness") || kw.contains_key("r") || pos.get(3).is_some(),
+                ];
+                self.apply_mat_textures(&mut mat, &kw, explicit, &ctx)?;
                 mesh.assign_material(mat, tag_filter);
                 Ok(mesh)
             }
@@ -2415,11 +2639,25 @@ impl<'a> Parser<'a> {
             "unwrap" | "uv" => {
                 let angle = kw.get("angle").or_else(|| pos.first()).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(45.0);
                 let margin = kw.get("margin").or_else(|| pos.get(1)).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.01) as f32;
+                if ["set", "seams", "res", "pad", "texels"].iter().any(|k| kw.contains_key(*k)) {
+                    return self.unwrap_with_keywords(mesh, angle, margin, &kw, &ctx);
+                }
                 let stats = forma_core::uv::unwrap_lscm(&mut mesh, angle, margin).map_err(|e| format!("{ctx}: {e}"))?;
                 self.scene.push_note(format!(
                     "uv: charts={} util={:.1}% stretch={:.3} inv={}",
                     stats.charts, stats.utilization * 100.0, stats.mean_stretch, stats.inverted_tris
                 ));
+                Ok(mesh)
+            }
+            "lightmap" => {
+                let px = uv_atlas_px(&kw, pos.first(), pos.get(1), None, &ctx)?;
+                let rep = forma_core::uv::lightmap_unwrap(&mut mesh, px.res, px.pad_px)
+                    .map_err(|e| format!("{ctx}: {}", e.replacen("unwrap: ", "", 1)))?;
+                let overlaps = forma_core::uv::count_uv_overlaps(&[&mesh], 1);
+                self.scene.push_note(format!("lightmap: {} overlaps={overlaps}", uv_report_summary(&rep)));
+                if overlaps > 0 {
+                    self.scene.push_warning(format!("lightmap: {overlaps} overlapping UV triangle pair(s) remain"));
+                }
                 Ok(mesh)
             }
             "remesh" => {
@@ -2434,6 +2672,9 @@ impl<'a> Parser<'a> {
                 let clear_inner = kw.get("clear_inner").or_else(|| pos.get(2)).map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(false);
                 forma_core::remesh::bisect_mesh(&mesh, n, offset, clear_inner, op_id).map_err(|e| format!("{ctx}: {e}"))
             }
+            "uv_planar" | "uv_box" | "uv_tube" | "uv_sphere" | "uv_quads" | "uv_transform" => {
+                apply_uv_pipe_op(mesh, op_name, &pos, &kw, &ctx)
+            }
             "group" => {
                 let path = kw.get("path").or_else(|| kw.get("name")).or_else(|| pos.first())
                     .ok_or(format!("{ctx}: missing group path (e.g. | group(\"pavilion/drum\"))"))?.as_str(&ctx)?;
@@ -2443,6 +2684,296 @@ impl<'a> Parser<'a> {
             _ => Err(format!("{ctx}: unknown pipeline op '{op_name}'{}", unknown_name_hint(op_name, PIPE_OP_NAMES))),
         }
     }
+}
+
+/// `res=` / `pad=` / `texels=` for a pixel atlas (defaults: 1024 px, 4 px, no density target).
+fn uv_atlas_px(
+    kw: &HashMap<String, Val>,
+    pos_res: Option<&Val>,
+    pos_pad: Option<&Val>,
+    margin_frac: Option<f64>,
+    ctx: &str,
+) -> Result<forma_core::uv::AtlasPx, String> {
+    let res = kw.get("res").or(pos_res).map(|v| v.as_num(ctx)).transpose()?.unwrap_or(1024.0);
+    if !res.is_finite() || res.fract() != 0.0 || !(8.0..=16384.0).contains(&res) {
+        return Err(format!("{ctx}: res must be a whole pixel count within 8..=16384 (got {res})"));
+    }
+    let pad_px = match kw.get("pad").or(pos_pad).map(|v| v.as_num(ctx)).transpose()? {
+        Some(p) => p,
+        None => margin_frac.map_or(4.0, |m| m * res),
+    };
+    if !pad_px.is_finite() || pad_px < 0.0 {
+        return Err(format!("{ctx}: pad must be a pixel count >= 0 (got {pad_px})"));
+    }
+    let texels = kw.get("texels").map(|v| v.as_num(ctx)).transpose()?;
+    if let Some(t) = texels {
+        if !t.is_finite() || t <= 0.0 {
+            return Err(format!("{ctx}: texels must be pixels per model unit > 0 (got {t})"));
+        }
+    }
+    Ok(forma_core::uv::AtlasPx { res: res as u32, pad_px, texels })
+}
+
+fn uv_set_kw(kw: &HashMap<String, Val>, default: u8, ctx: &str) -> Result<u8, String> {
+    let Some(n) = kw.get("set").map(|v| v.as_num(ctx)).transpose()? else {
+        return Ok(default);
+    };
+    if n == 0.0 {
+        Ok(0)
+    } else if n == 1.0 {
+        Ok(1)
+    } else {
+        Err(format!("{ctx}: set must be 0 or 1 (got {n})"))
+    }
+}
+
+fn uv_px_summary(px: &forma_core::uv::AtlasPxReport) -> String {
+    let mut out = format!(" res={} pad={:.2}px texels={:.2}px/unit", px.res, px.pad_px, px.texels);
+    if let (Some(target), false) = (px.texels_target, px.target_met) {
+        out.push_str(&format!(" (target {target:.2} does not fit, scaled down)"));
+    }
+    out
+}
+
+fn uv_report_summary(rep: &forma_core::uv::UnwrapReport) -> String {
+    let st = &rep.stats;
+    let mut out = format!(
+        "set={} charts={} util={:.1}% stretch={:.3} inv={}",
+        rep.set, st.charts, st.utilization * 100.0, st.mean_stretch, st.inverted_tris
+    );
+    if let Some(px) = &rep.px {
+        out.push_str(&uv_px_summary(px));
+    }
+    out
+}
+
+impl Parser<'_> {
+    /// `unwrap(...)` with any Phase 4 keyword (`set`, `seams`, `res`, `pad`, `texels`).
+    fn unwrap_with_keywords(
+        &mut self,
+        mut mesh: PolyMesh,
+        angle: f64,
+        margin: f32,
+        kw: &HashMap<String, Val>,
+        ctx: &str,
+    ) -> Result<PolyMesh, String> {
+        let set = uv_set_kw(kw, 0, ctx)?;
+        let (seams, seam_label) = match kw.get("seams") {
+            Some(v) => {
+                let sel_s = v.as_str(ctx).map_err(|_| {
+                    format!("{ctx}: seams must be an edge selector (vertical, top_rim, outer_rim, sharp:<deg>, boundary, ...)")
+                })?;
+                let sel = EdgeSelector::parse_simple(sel_s).map_err(|e| format!("{ctx}: seams: {e}"))?;
+                (sel.select(&mesh), Some(sel_s.to_string()))
+            }
+            None => (Vec::new(), None),
+        };
+        let atlas = if ["res", "pad", "texels"].iter().any(|k| kw.contains_key(*k)) {
+            let margin_frac = kw.contains_key("margin").then_some(margin as f64);
+            Some(uv_atlas_px(kw, None, None, margin_frac, ctx)?)
+        } else {
+            None
+        };
+        let n_seams = seams.len();
+        let opts = forma_core::uv::UnwrapOptions { angle_deg: angle, margin, set, seams, atlas };
+        let rep = forma_core::uv::unwrap_with_options(&mut mesh, &opts).map_err(|e| format!("{ctx}: {e}"))?;
+        let mut note = format!("uv: {}", uv_report_summary(&rep));
+        if let Some(label) = seam_label {
+            note.push_str(&format!(" seams={label}({n_seams})"));
+            if n_seams == 0 {
+                self.scene.push_warning(format!(
+                    "unwrap: seams={label} matched no edges (try seams=sharp:<deg> with a lower angle, seams=boundary, or another edge selector)"
+                ));
+            }
+        }
+        self.scene.push_note(note);
+        Ok(mesh)
+    }
+
+    /// `atlas(parts=[a, b, ...], set=1, res=1024, pad=4, texels=, angle=66, reuse=true)`:
+    /// one shared UV atlas across several named parts; only UVs change.
+    fn eval_atlas(
+        &mut self,
+        pos: &[Val],
+        kw: &HashMap<String, Val>,
+        arg_names: &ArgNames,
+        ctx: &str,
+    ) -> Result<Val, String> {
+        const USAGE: &str = "parts=[a, b] or parts=[\"a\", \"b\"]";
+        let (parts_val, idents) = match kw.get("parts") {
+            Some(v) => (v, arg_names.lists.get("parts")),
+            None => (
+                pos.first().ok_or(format!("{ctx}: missing part list ({USAGE})"))?,
+                arg_names.lists.get("#0"),
+            ),
+        };
+        let Val::List(items) = parts_val else {
+            return Err(format!("{ctx}: parts must be a list of named parts ({USAGE})"));
+        };
+        let mut names: Vec<String> = Vec::with_capacity(items.len());
+        for (i, it) in items.iter().enumerate() {
+            let name = match it {
+                Val::Str(s) => s.clone(),
+                Val::Mesh(_) => idents
+                    .and_then(|ids| ids.get(i))
+                    .cloned()
+                    .ok_or(format!("{ctx}: parts must name existing parts ({USAGE}), not inline meshes"))?,
+                _ => return Err(format!("{ctx}: parts must be a list of named parts ({USAGE})")),
+            };
+            if names.contains(&name) {
+                return Err(format!("{ctx}: part '{name}' is listed twice"));
+            }
+            names.push(name);
+        }
+        if names.is_empty() {
+            return Err(format!("{ctx}: parts list is empty ({USAGE})"));
+        }
+        let mut meshes: Vec<PolyMesh> = Vec::with_capacity(names.len());
+        for name in &names {
+            let mesh = match self.vars.get(name) {
+                Some(Val::Mesh(m)) => m.clone(),
+                Some(_) => return Err(format!("{ctx}: '{name}' is not a part")),
+                None => (**self.scene.get_part(name).map_err(|e| format!("{ctx}: {e}"))?).clone(),
+            };
+            meshes.push(mesh);
+        }
+        let opts = forma_core::uv::AtlasOptions {
+            set: uv_set_kw(kw, 1, ctx)?,
+            px: uv_atlas_px(kw, None, None, None, ctx)?,
+            angle_deg: kw.get("angle").map(|v| v.as_num(ctx)).transpose()?.unwrap_or(66.0),
+            reuse: kw.get("reuse").map(|v| v.as_bool(ctx)).transpose()?.unwrap_or(true),
+        };
+        let rep = {
+            let mut refs: Vec<&mut PolyMesh> = meshes.iter_mut().collect();
+            forma_core::uv::atlas_pack(&mut refs, &opts).map_err(|e| format!("{ctx}: {}", e.replacen("atlas: ", "", 1)))?
+        };
+        let overlaps = {
+            let refs: Vec<&PolyMesh> = meshes.iter().collect();
+            forma_core::uv::count_uv_overlaps(&refs, opts.set)
+        };
+        let per_part: Vec<String> = names
+            .iter()
+            .zip(&rep.parts)
+            .map(|(n, (charts, reused))| format!("{n}={charts}{}", if *reused { "(reused)" } else { "" }))
+            .collect();
+        self.scene.push_note(format!(
+            "atlas: set={} parts={} charts={} [{}] util={:.1}%{} overlaps={overlaps}",
+            opts.set,
+            names.len(),
+            rep.stats.charts,
+            per_part.join(" "),
+            rep.stats.utilization * 100.0,
+            uv_px_summary(&rep.px),
+        ));
+        if overlaps > 0 {
+            self.scene.push_warning(format!("atlas: {overlaps} overlapping UV triangle pair(s) remain"));
+        }
+        // Write back (groups and instances are untouched); `_private` parts live only in `vars`.
+        let tx = self.scene.begin_transaction();
+        for (name, mesh) in names.iter().zip(meshes) {
+            if self.scene.get_part(name).is_ok() {
+                if let Err(e) = self.scene.set_part(name.clone(), mesh.clone()) {
+                    self.scene.abort_transaction(tx);
+                    return Err(format!("{ctx}: {e}"));
+                }
+            }
+            if self.vars.contains_key(name) {
+                self.vars.insert(name.clone(), Val::Mesh(mesh));
+            }
+        }
+        Ok(Val::Num(rep.px.texels))
+    }
+}
+
+/// `uv_planar|uv_box|uv_tube|uv_sphere|uv_quads|uv_transform`: resolve `faces=` with the face
+/// selector machinery (all -> every face, tag -> tag filter, geometric -> lineage ids), refill
+/// faces that lost their UVs to earlier geometry edits, then project and record the op.
+fn apply_uv_pipe_op(
+    mut mesh: PolyMesh,
+    op_name: &str,
+    pos: &[Val],
+    kw: &HashMap<String, Val>,
+    ctx: &str,
+) -> Result<PolyMesh, String> {
+    use forma_core::{UvFaces, UvOp};
+    let num = |key: &str, p: Option<usize>, default: f64| -> Result<f64, String> {
+        let v = kw.get(key).or_else(|| p.and_then(|i| pos.get(i)));
+        let x = v.map(|v| v.as_num(ctx)).transpose()?.unwrap_or(default);
+        check_finite(x, &format!("{ctx}: {key}"))
+    };
+    let axis = |p: Option<usize>| -> Result<char, String> {
+        let v = kw.get("axis").or_else(|| p.and_then(|i| pos.get(i)));
+        match v.map(|v| v.as_str(ctx)).transpose()?.map(|s| s.trim().to_ascii_lowercase()) {
+            None => Ok('z'),
+            Some(a) if a == "x" || a == "y" || a == "z" => Ok(a.chars().next().unwrap_or('z')),
+            Some(a) => Err(format!("{ctx}: axis='{a}' (use x, y or z)")),
+        }
+    };
+    let set = match kw.get("set").map(|v| v.as_num(ctx)).transpose()? {
+        None => 0u8,
+        Some(0.0) => 0,
+        Some(1.0) => 1,
+        Some(n) => return Err(format!("{ctx}: set={n} (use 0 or 1)")),
+    };
+    let fit = kw.get("fit").map(|v| v.as_bool(ctx)).transpose()?.unwrap_or(false);
+    let origin = kw.get("origin").map(|v| v.as_vec3(ctx)).transpose()?.map(|o| o.to_array());
+    let pair = |key: &str, p: Option<usize>, default: [f64; 2], allow_scalar: bool| -> Result<[f64; 2], String> {
+        match kw.get(key).or_else(|| p.and_then(|i| pos.get(i))) {
+            None => Ok(default),
+            Some(Val::Num(n)) if allow_scalar => Ok([*n, *n]),
+            Some(Val::List(items)) if items.len() == 2 => Ok([items[0].as_num(ctx)?, items[1].as_num(ctx)?]),
+            Some(_) => Err(format!("{ctx}: {key}= expects {}(u, v)", if allow_scalar { "a number or " } else { "" })),
+        }
+    };
+
+    forma_core::apply_uv_recipe(&mut mesh);
+    let (faces, idx) = match kw.get("faces") {
+        None => (UvFaces::All, (0..mesh.faces.len()).collect::<Vec<_>>()),
+        Some(v) => {
+            let sel = FaceSelector::parse_simple(v.as_str(ctx)?).map_err(|e| format!("{ctx}: faces=: {e}"))?;
+            let idx = sel.select(&mesh);
+            let filter = match sel {
+                FaceSelector::All => UvFaces::All,
+                FaceSelector::Tag(t) => UvFaces::Tag(t),
+                _ => {
+                    let mut ids: Vec<_> = idx.iter().map(|&fi| mesh.faces[fi].lineage).collect();
+                    ids.sort_unstable();
+                    ids.dedup();
+                    UvFaces::Lineage(ids)
+                }
+            };
+            (filter, idx)
+        }
+    };
+    let op = match op_name {
+        "uv_planar" => UvOp::Planar { axis: axis(Some(0))?, scale: num("scale", Some(1), 1.0)?, fit, origin, set, faces },
+        "uv_box" => UvOp::Box { scale: num("scale", Some(0), 1.0)?, fit, origin, set, faces },
+        "uv_tube" => UvOp::Tube { axis: axis(Some(0))?, scale: num("scale", Some(1), 1.0)?, fit, origin, set, faces },
+        "uv_sphere" => UvOp::Sphere { axis: axis(Some(0))?, origin, set, faces },
+        "uv_quads" => UvOp::Quads { set, faces },
+        _ => {
+            let tile = pair("tile", Some(0), [1.0, 1.0], true)?;
+            let offset = pair("offset", None, [0.0, 0.0], false)?;
+            let rotate = num("rotate", None, 0.0)?;
+            if !kw.contains_key("tile") && pos.is_empty() && !kw.contains_key("offset") && !kw.contains_key("rotate") {
+                return Err(format!("{ctx}: needs tile=, offset= or rotate="));
+            }
+            UvOp::Transform { tile, offset, rotate, set, faces }
+        }
+    };
+    if idx.is_empty() {
+        return Err(format!("{ctx}: faces= matched no faces"));
+    }
+    // A textured part that was never projected only gets its natural UVs at export time;
+    // materialize them so tile/offset/rotate has something to rewrite (no-op when untextured).
+    if matches!(op, UvOp::Transform { .. }) {
+        forma_core::natural_uv_fill(&mut mesh);
+    }
+    let n = forma_core::apply_uv_op_on(&mut mesh, op, &idx).map_err(|e| format!("{ctx}: {e}"))?;
+    if n == 0 {
+        return Err(format!("{ctx}: no selected face has UVs in set {set} to transform (project first)"));
+    }
+    Ok(mesh)
 }
 
 pub fn eval_pipe(scene: &mut Scene, src: &str) -> Result<(), String> {

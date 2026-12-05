@@ -364,6 +364,31 @@ impl Scene {
         Ok(parts)
     }
 
+    /// Read an encoded PNG/JPEG for a material texture slot from attached in-memory assets
+    /// or (if `allow_fs_import`) from disk, through the same filesystem guard as `load()`.
+    pub fn load_image(&self, path_or_key: &str) -> Result<crate::mesh::ImageRef, String> {
+        let ext_ok = Path::new(path_or_key)
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg"));
+        let bytes = if let Some(bytes) = self.assets.get(path_or_key) {
+            bytes.clone()
+        } else {
+            if !ext_ok {
+                return Err(format!("image '{path_or_key}' must be a .png, .jpg or .jpeg file"));
+            }
+            use std::io::Read;
+            let path = self.resolve_import_path(path_or_key)?;
+            let file = std::fs::File::open(&path).map_err(|e| format!("read {path_or_key}: {e}"))?;
+            let mut bytes = Vec::new();
+            file.take(crate::image::MAX_IMAGE_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| format!("read {path_or_key}: {e}"))?;
+            bytes
+        };
+        crate::mesh::ImageRef::from_bytes(path_or_key, bytes)
+    }
+
     /// Load a mesh from attached in-memory assets or (if `allow_fs_import`) from disk.
     pub fn load_asset_mesh(&self, path_or_key: &str) -> Result<PolyMesh, String> {
         self.load_asset_mesh_with_opts(path_or_key, None)
@@ -412,8 +437,7 @@ impl Scene {
     }
 
     pub fn render_preview(&self, path: &Path, part_opt: Option<&str>, size: usize) -> Result<(), SceneError> {
-        let mesh = self.merged_mesh(part_opt)?;
-        crate::render::render_quad_png(&mesh, path, size).map_err(SceneError::OpFailed)
+        self.render_preview_view(path, part_opt, size, "quad")
     }
 
     pub fn render_preview_view(
@@ -423,23 +447,22 @@ impl Scene {
         size: usize,
         view: &str,
     ) -> Result<(), SceneError> {
-        let mesh = self.merged_mesh(part_opt)?;
-        crate::render::render_view_png(&mesh, path, size, view).map_err(SceneError::OpFailed)
+        let bytes = self.render_preview_view_bytes(part_opt, size, view)?;
+        write_png_file(path, &bytes)
     }
 
     /// Render a 2x2 studio quad preview PNG of ALL named parts in the scene combined.
     pub fn render_preview_scene(&self, path: &Path, size: usize) -> Result<(), SceneError> {
-        let mesh = self.merged_scene_mesh()?;
-        crate::render::render_quad_png(&mesh, path, size).map_err(SceneError::OpFailed)
+        self.render_preview_scene_view(path, size, "quad")
     }
 
-    /// Render a named view (`quad|front|back|right|left|top|iso`) of ALL named parts in the scene combined.
+    /// Render a named view (`quad|front|back|right|left|top|iso|uv|uv1`) of ALL named parts in the scene combined.
     pub fn render_preview_scene_view(&self, path: &Path, size: usize, view: &str) -> Result<(), SceneError> {
-        let mesh = self.merged_scene_mesh()?;
-        crate::render::render_view_png(&mesh, path, size, view).map_err(SceneError::OpFailed)
+        let bytes = self.render_preview_scene_view_bytes(size, view)?;
+        write_png_file(path, &bytes)
     }
 
-    /// Render a named view (`quad|front|back|right|left|top|iso`) of a single part (or last modified part) to PNG bytes.
+    /// Render a named view (`quad|front|back|right|left|top|iso|uv|uv1`) of a single part (or last modified part) to PNG bytes.
     pub fn render_preview_view_bytes(
         &self,
         part_opt: Option<&str>,
@@ -447,19 +470,56 @@ impl Scene {
         view: &str,
     ) -> Result<Vec<u8>, SceneError> {
         let mesh = self.merged_mesh(part_opt)?;
-        crate::render::render_view_png_bytes(&mesh, size, view).map_err(SceneError::OpFailed)
+        crate::render::render_view_png_bytes_with_unit(&mesh, size, view, self.unit).map_err(SceneError::OpFailed)
     }
 
     /// Render a 2x2 studio quad preview PNG of ALL named parts in the scene directly to in-memory bytes.
     pub fn render_preview_scene_bytes(&self, size: usize) -> Result<Vec<u8>, SceneError> {
-        let mesh = self.merged_scene_mesh()?;
-        crate::render::render_quad_png_bytes(&mesh, size).map_err(SceneError::OpFailed)
+        self.render_preview_scene_view_bytes(size, "quad")
     }
 
-    /// Render a named view (`quad|front|back|right|left|top|iso`) of ALL named parts in the scene to PNG bytes.
+    /// Render a named view (`quad|front|back|right|left|top|iso|uv|uv1`) of ALL named parts in the scene to PNG bytes.
+    /// UV views draw each part's (and each instance prototype's) charts in its own color.
     pub fn render_preview_scene_view_bytes(&self, size: usize, view: &str) -> Result<Vec<u8>, SceneError> {
-        let mesh = self.merged_scene_mesh()?;
-        crate::render::render_view_png_bytes(&mesh, size, view).map_err(SceneError::OpFailed)
+        if let Some(set) = crate::render::uv_view_set(view) {
+            if self.parts.is_empty() && self.instances.is_empty() {
+                return Err(SceneError::EmptyScene);
+            }
+            let mut meshes: Vec<&PolyMesh> = self.parts.values().map(|p| &*p.mesh).collect();
+            for list in self.instances.values() {
+                if let Some(inst) = list.first() {
+                    meshes.push(&inst.mesh);
+                }
+            }
+            return crate::render::render_uv_layout_png_bytes(&meshes, size, set).map_err(SceneError::OpFailed);
+        }
+        let mesh = self.merged_scene_mesh_uv_ready()?;
+        crate::render::render_view_png_bytes_with_unit(&mesh, size, view, self.unit).map_err(SceneError::OpFailed)
+    }
+
+    /// [`Self::merged_scene_mesh`] for the preview: every part and instance prototype gets its
+    /// export UVs (recipe re-apply, natural UVs) before it is placed and merged, so the scene
+    /// preview shows the same mapping as a scene export. Projecting after the merge would use
+    /// the whole scene's bounding box and the instances' world positions instead. Parts that
+    /// need no UV fill are merged as stored, so untextured scenes render exactly as before.
+    fn merged_scene_mesh_uv_ready(&self) -> Result<PolyMesh, SceneError> {
+        if self.parts.is_empty() && self.instances.is_empty() {
+            return Err(SceneError::EmptyScene);
+        }
+        let mut out: Option<PolyMesh> = None;
+        let mut push = |m: PolyMesh| match &mut out {
+            None => out = Some(m),
+            Some(acc) => acc.append_mesh(&m),
+        };
+        for p in self.parts.values() {
+            push(crate::uv_project::uv_ready_mesh(&p.mesh).into_owned());
+        }
+        for inst_list in self.instances.values() {
+            for inst in inst_list {
+                push(inst.trs.transform_mesh(&crate::uv_project::uv_ready_mesh(&inst.mesh)));
+            }
+        }
+        out.ok_or(SceneError::EmptyScene)
     }
 
     pub fn export_blueprint_svg(&self, path: &Path, part_opt: Option<&str>) -> Result<(), SceneError> {
@@ -652,7 +712,15 @@ impl Scene {
                 let len = std::fs::metadata(path).map(|m| m.len() as usize).unwrap_or(0);
                 Ok(len)
             }
-            "glb" | "obj" | "3mf" | "stl" | "step" | "stp" | "png" | "svg" => {
+            "obj" => {
+                let meshes = self.collect_scene_meshes()?;
+                let refs: Vec<(&str, &PolyMesh)> = meshes
+                    .iter()
+                    .map(|(n, m)| (n.as_str(), m.as_ref()))
+                    .collect();
+                crate::export::write_scene_obj(&refs, path).map_err(SceneError::OpFailed)
+            }
+            "glb" | "3mf" | "stl" | "step" | "stp" | "png" | "svg" => {
                 let bytes = self.export_scene_bytes(&ext)?;
                 std::fs::write(path, &bytes).map_err(|e| SceneError::OpFailed(e.to_string()))?;
                 Ok(bytes.len())
@@ -1660,6 +1728,15 @@ impl Scene {
     }
 }
 
+fn write_png_file(path: &Path, bytes: &[u8]) -> Result<(), SceneError> {
+    use std::io::Write;
+    let f = std::fs::File::create(path)
+        .map_err(|e| SceneError::OpFailed(format!("create {}: {e}", path.display())))?;
+    let mut w = std::io::BufWriter::new(f);
+    w.write_all(bytes).map_err(|e| SceneError::OpFailed(e.to_string()))?;
+    w.flush().map_err(|e| SceneError::OpFailed(e.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1709,3 +1786,4 @@ mod tests {
         );
     }
 }
+

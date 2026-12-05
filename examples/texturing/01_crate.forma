@@ -1,0 +1,5 @@
+# A wooden crate. Natural UVs put one image repeat per unit on every face,
+# tile=(2,2) repeats it twice per unit. Run from this directory.
+crate = box(1, 1, 1, z0=0)
+  | bevel(all, 0.04)
+  | mat("planks", base="textures/crate.png", tile=2, roughness=0.8)

@@ -1,0 +1,6 @@
+# A labelled bottle. fit=true maps the tube over the part's bounding box,
+# so the image covers the bottle once around (u) and once top to bottom (v).
+# The label is painted into label.png, so the picture does not need a second mesh.
+bottle = revolve([(0,0),(0.30,0),(0.36,0.05),(0.36,1.0),(0.30,1.3),(0.12,1.55),(0.12,1.9),(0.14,1.95),(0.14,2.0),(0,2.0)], segs=48)
+  | uv_tube(axis=z, fit=true)
+  | mat("glass_label", base="textures/label.png", roughness=0.25)

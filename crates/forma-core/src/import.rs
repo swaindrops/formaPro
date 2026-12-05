@@ -2,7 +2,7 @@
 //! Designed for fast, deterministic headless server item processing & CAD round-tripping.
 
 use crate::math::Vec3;
-use crate::mesh::{Material, PolyMesh};
+use crate::mesh::{Filter, ImageMime, ImageRef, Material, PolyMesh, TexTransform, TextureRef, Wrap};
 use serde_json::Value;
 use smallvec::SmallVec;
 use std::collections::{HashMap, HashSet};
@@ -369,7 +369,18 @@ pub fn read_glb_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
 
 /// Import a glTF 2.0 binary `.glb` mesh from bytes with an optional explicit `yup` axis override.
 pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Result<PolyMesh, String> {
-    read_glb_geometry(bytes, yup_override, false)?
+    read_glb_bytes_with_base(bytes, yup_override, None)
+}
+
+/// Import a `.glb` from bytes, resolving external image URIs relative to `base_dir`
+/// (normally the directory of the loaded file). Without a base directory, textures whose
+/// image is an external URI are dropped (the geometry still loads).
+pub fn read_glb_bytes_with_base(
+    bytes: &[u8],
+    yup_override: Option<bool>,
+    base_dir: Option<&Path>,
+) -> Result<PolyMesh, String> {
+    read_glb_geometry(bytes, yup_override, false, base_dir)?
         .pop()
         .map(|(_, mesh)| mesh)
         .ok_or_else(|| "GLB contained no triangle meshes".into())
@@ -378,7 +389,7 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
 /// Read the active glTF scene as named static geometry in world coordinates.
 /// Collision and lower-detail nodes are excluded from the CAD view.
 pub fn read_glb_parts(bytes: &[u8], yup_override: Option<bool>) -> Result<Vec<(String, PolyMesh)>, String> {
-    read_glb_geometry(bytes, yup_override, true)
+    read_glb_geometry(bytes, yup_override, true, None)
 }
 
 fn is_helper_node(name: &str) -> bool {
@@ -388,10 +399,296 @@ fn is_helper_node(name: &str) -> bool {
     })
 }
 
+fn json_usize(v: Option<&Value>) -> Option<usize> {
+    v.and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok())
+}
+
+/// Read a `VEC2` accessor (float, or normalized unsigned byte/short) as `f32` pairs.
+fn read_vec2_accessor(ai: usize, accessors: &[Value], views: &[Value], bin: &[u8]) -> Result<Vec<[f32; 2]>, String> {
+    let acc = accessors.get(ai).ok_or("TEXCOORD accessor OOB")?;
+    if acc.get("type").and_then(Value::as_str) != Some("VEC2") || acc.get("sparse").is_some() {
+        return Err("unsupported TEXCOORD accessor layout".into());
+    }
+    let ctype = acc.get("componentType").and_then(Value::as_u64).ok_or("TEXCOORD missing componentType")?;
+    let normalized = acc.get("normalized").and_then(Value::as_bool).unwrap_or(false);
+    let width = match ctype {
+        5126 => 4usize,
+        5121 if normalized => 1,
+        5123 if normalized => 2,
+        _ => return Err("unsupported TEXCOORD component type".into()),
+    };
+    let count = json_usize(acc.get("count")).ok_or("TEXCOORD missing count")?;
+    let bv = views.get(json_usize(acc.get("bufferView")).ok_or("TEXCOORD missing bufferView")?)
+        .ok_or("TEXCOORD bufferView OOB")?;
+    let off = json_usize(bv.get("byteOffset")).unwrap_or(0)
+        .checked_add(json_usize(acc.get("byteOffset")).unwrap_or(0))
+        .ok_or("TEXCOORD offset overflow")?;
+    let elem = 2 * width;
+    let stride = json_usize(bv.get("byteStride")).unwrap_or(elem);
+    let end = count
+        .checked_sub(1)
+        .and_then(|last| last.checked_mul(stride))
+        .and_then(|span| off.checked_add(span))
+        .and_then(|e| e.checked_add(elem));
+    if stride < elem || count == 0 || end.is_none_or(|e| e > bin.len()) {
+        return Err("TEXCOORD buffer slice out of bounds".into());
+    }
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let o = off + i * stride;
+        let comp = |k: usize| -> f32 {
+            let b = &bin[o + k * width..];
+            match width {
+                1 => f32::from(b[0]) / 255.0,
+                2 => f32::from(u16::from_le_bytes([b[0], b[1]])) / 65535.0,
+                _ => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+            }
+        };
+        let uv = [comp(0), comp(1)];
+        out.push([
+            if uv[0].is_finite() { uv[0] } else { 0.0 },
+            if uv[1].is_finite() { uv[1] } else { 0.0 },
+        ]);
+    }
+    Ok(out)
+}
+
+/// Decode standard (RFC 4648) base64, ignoring ASCII whitespace; padding is optional.
+pub(crate) fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    let mut acc: u32 = 0;
+    let mut bits = 0u32;
+    let mut pad = false;
+    for c in s.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' => {
+                pad = true;
+                continue;
+            }
+            b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return Err("invalid base64 character".into()),
+        };
+        if pad {
+            return Err("base64 data after padding".into());
+        }
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Ok(out)
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            let hex = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok());
+            if let Some(v) = hex {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Shared state for resolving glTF texture references while importing materials.
+struct GltfTexCtx<'a> {
+    gltf: &'a Value,
+    bin: &'a [u8],
+    base_dir: Option<&'a Path>,
+    image_cache: HashMap<usize, Option<ImageRef>>,
+}
+
+impl GltfTexCtx<'_> {
+    fn image(&mut self, idx: usize) -> Option<ImageRef> {
+        if let Some(hit) = self.image_cache.get(&idx) {
+            return hit.clone();
+        }
+        let img = self.load_image(idx);
+        self.image_cache.insert(idx, img.clone());
+        img
+    }
+
+    fn load_image(&self, idx: usize) -> Option<ImageRef> {
+        let img = self.gltf.get("images")?.as_array()?.get(idx)?;
+        let declared = img.get("mimeType").and_then(Value::as_str);
+        let (bytes, fallback_name) = if let Some(bvi) = json_usize(img.get("bufferView")) {
+            let bv = self.gltf.get("bufferViews")?.as_array()?.get(bvi)?;
+            if json_usize(bv.get("buffer")).unwrap_or(0) != 0 {
+                return None;
+            }
+            let off = json_usize(bv.get("byteOffset")).unwrap_or(0);
+            let len = json_usize(bv.get("byteLength"))?;
+            (self.bin.get(off..off.checked_add(len)?)?.to_vec(), format!("image{idx}"))
+        } else {
+            let uri = img.get("uri")?.as_str()?;
+            if let Some(rest) = uri.strip_prefix("data:") {
+                let (_, data) = rest.split_once(";base64,")?;
+                (base64_decode(data).ok()?, format!("image{idx}"))
+            } else {
+                let rel = percent_decode(uri);
+                let rel_path = Path::new(&rel);
+                // Only plain relative paths below the source file's directory.
+                let safe = !rel.contains(':')
+                    && rel_path.components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir));
+                if !safe {
+                    return None;
+                }
+                // `Path::new("model.glb").parent()` is the empty path: that is the working directory.
+                let base_dir = self.base_dir?;
+                let base_dir = if base_dir.as_os_str().is_empty() { Path::new(".") } else { base_dir };
+                let base = std::fs::canonicalize(base_dir).ok()?;
+                let full = std::fs::canonicalize(base.join(rel_path)).ok()?;
+                if !full.starts_with(&base) {
+                    return None; // symlink escaping the source directory
+                }
+                let meta = std::fs::metadata(&full).ok()?;
+                if !meta.is_file() || meta.len() > crate::image::MAX_IMAGE_BYTES as u64 {
+                    return None;
+                }
+                (std::fs::read(&full).ok()?, rel)
+            }
+        };
+        let name = img.get("name").and_then(Value::as_str).map_or(fallback_name, str::to_owned);
+        let image = ImageRef::from_bytes(&name, bytes).ok()?;
+        if declared.and_then(ImageMime::from_mime_str).is_some_and(|m| m != image.mime) {
+            return None;
+        }
+        Some(image)
+    }
+
+    /// Resolve a glTF `textureInfo` object into a `TextureRef` (None when unresolvable).
+    fn texture_ref(&mut self, info: Option<&Value>) -> Option<TextureRef> {
+        let info = info?;
+        let ti = json_usize(info.get("index"))?;
+        let tex = self.gltf.get("textures")?.as_array()?.get(ti)?.clone();
+        let src = json_usize(tex.get("source"))?;
+        let image = self.image(src)?;
+        let mut t = TextureRef::new(image);
+        t.tex_coord = json_usize(info.get("texCoord")).map_or(0, |n| u8::from(n >= 1));
+        if let Some(sampler) = json_usize(tex.get("sampler"))
+            .and_then(|si| self.gltf.get("samplers")?.as_array()?.get(si))
+        {
+            t.wrap_s = sampler.get("wrapS").and_then(Value::as_u64).map_or(Wrap::Repeat, Wrap::from_gltf_code);
+            t.wrap_t = sampler.get("wrapT").and_then(Value::as_u64).map_or(Wrap::Repeat, Wrap::from_gltf_code);
+            t.filter = sampler.get("magFilter").and_then(Value::as_u64).map_or(Filter::Linear, Filter::from_gltf_code);
+        }
+        if let Some(x) = info.get("extensions").and_then(|e| e.get("KHR_texture_transform")) {
+            // Values beyond the f32 range would become infinite: fall back to the default.
+            let num = |v: Option<&Value>, d: f32| -> f32 {
+                v.and_then(Value::as_f64).map(|n| n as f32).filter(|n| n.is_finite()).unwrap_or(d)
+            };
+            let pair = |key: &str, d: f32| -> [f32; 2] {
+                x.get(key)
+                    .and_then(Value::as_array)
+                    .filter(|a| a.len() == 2)
+                    .map_or([d, d], |a| [num(a.first(), d), num(a.get(1), d)])
+            };
+            t.transform = Some(TexTransform {
+                offset: pair("offset", 0.0),
+                rotation: num(x.get("rotation"), 0.0),
+                scale: pair("scale", 1.0),
+            });
+            if let Some(tc) = json_usize(x.get("texCoord")) {
+                t.tex_coord = u8::from(tc >= 1);
+            }
+        }
+        Some(t)
+    }
+}
+
+fn parse_gltf_material(mval: &Value, tex: &mut GltfTexCtx<'_>) -> Material {
+    let pbr = mval.get("pbrMetallicRoughness");
+    let col = pbr
+        .and_then(|p| p.get("baseColorFactor"))
+        .and_then(|v| v.as_array())
+        .filter(|a| a.len() >= 3)
+        .map(|a| {
+            crate::export::linear_rgba_to_srgb([
+                a[0].as_f64().unwrap_or(0.7) as f32,
+                a[1].as_f64().unwrap_or(0.7) as f32,
+                a[2].as_f64().unwrap_or(0.7) as f32,
+                a.get(3).and_then(|x| x.as_f64()).unwrap_or(1.0) as f32,
+            ])
+        })
+        .unwrap_or([0.72, 0.75, 0.80, 1.0]);
+    let metallic = pbr.and_then(|p| p.get("metallicFactor")).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+    let roughness = pbr.and_then(|p| p.get("roughnessFactor")).and_then(|v| v.as_f64()).unwrap_or(0.5) as f32;
+    let emissive = mval
+        .get("emissiveFactor")
+        .and_then(|v| v.as_array())
+        .filter(|a| a.len() >= 3)
+        .map(|a| [
+            crate::export::linear_to_srgb(a[0].as_f64().unwrap_or(0.0) as f32),
+            crate::export::linear_to_srgb(a[1].as_f64().unwrap_or(0.0) as f32),
+            crate::export::linear_to_srgb(a[2].as_f64().unwrap_or(0.0) as f32),
+        ])
+        .unwrap_or([0.0, 0.0, 0.0]);
+    let exts = mval.get("extensions");
+    let emissive_strength = exts
+        .and_then(|e| e.get("KHR_materials_emissive_strength"))
+        .and_then(|e| e.get("emissiveStrength"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(1.0) as f32;
+    let transmission = exts
+        .and_then(|e| e.get("KHR_materials_transmission"))
+        .and_then(|e| e.get("transmissionFactor"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0) as f32;
+    let ior = exts
+        .and_then(|e| e.get("KHR_materials_ior"))
+        .and_then(|e| e.get("ior"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(1.5) as f32;
+    let double_sided = mval.get("doubleSided").and_then(|v| v.as_bool()).unwrap_or(false);
+    let name = mval.get("name").and_then(|v| v.as_str()).unwrap_or("imported_mat").to_string();
+    let normal_info = mval.get("normalTexture");
+    let occ_info = mval.get("occlusionTexture");
+    Material {
+        name,
+        color: col,
+        metallic,
+        roughness,
+        emissive,
+        emissive_strength,
+        transmission,
+        ior,
+        double_sided,
+        base_color_tex: tex.texture_ref(pbr.and_then(|p| p.get("baseColorTexture"))),
+        metallic_roughness_tex: tex.texture_ref(pbr.and_then(|p| p.get("metallicRoughnessTexture"))),
+        normal_tex: tex.texture_ref(normal_info),
+        normal_scale: normal_info
+            .and_then(|n| n.get("scale"))
+            .and_then(Value::as_f64)
+            .map(|s| s as f32)
+            .filter(|s| s.is_finite())
+            .unwrap_or(1.0),
+        occlusion_tex: tex.texture_ref(occ_info),
+        occlusion_strength: occ_info.and_then(|n| n.get("strength")).and_then(Value::as_f64).unwrap_or(1.0) as f32,
+        emissive_tex: tex.texture_ref(mval.get("emissiveTexture")),
+    }
+}
+
 fn read_glb_geometry(
     bytes: &[u8],
     yup_override: Option<bool>,
     separate_parts: bool,
+    base_dir: Option<&Path>,
 ) -> Result<Vec<(String, PolyMesh)>, String> {
     if bytes.len() < 20 {
         return Err("GLB too short".into());
@@ -548,6 +845,12 @@ fn read_glb_geometry(
     let mut out = PolyMesh::new();
     let mut weld: HashMap<(i64, i64, i64), usize> = HashMap::new();
     let mut mat_map: HashMap<usize, u16> = HashMap::new();
+    let mut tex_ctx = GltfTexCtx {
+        gltf: &gltf,
+        bin,
+        base_dir,
+        image_cache: HashMap::new(),
+    };
 
     let mut parts = Vec::new();
     let mut names = HashSet::new();
@@ -620,77 +923,32 @@ fn read_glb_geometry(
             }
 
             // Optional PBR material
-            let mat_slot: Option<u16> = prim
-                .get("material")
-                .and_then(|v| v.as_u64())
-                .map(|mi| mi as usize)
-                .and_then(|mi| {
-                    if let Some(&slot) = mat_map.get(&mi) {
-                        return Some(slot);
-                    }
-                    let mval = mats_arr?.get(mi)?;
-                    let pbr = mval.get("pbrMetallicRoughness");
-                    let col = pbr
-                        .and_then(|p| p.get("baseColorFactor"))
-                        .and_then(|v| v.as_array())
-                        .filter(|a| a.len() >= 3)
-                        .map(|a| {
-                            crate::export::linear_rgba_to_srgb([
-                                a[0].as_f64().unwrap_or(0.7) as f32,
-                                a[1].as_f64().unwrap_or(0.7) as f32,
-                                a[2].as_f64().unwrap_or(0.7) as f32,
-                                a.get(3).and_then(|x| x.as_f64()).unwrap_or(1.0) as f32,
-                            ])
-                        })
-                        .unwrap_or([0.72, 0.75, 0.80, 1.0]);
-                    let metallic = pbr.and_then(|p| p.get("metallicFactor")).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-                    let roughness = pbr.and_then(|p| p.get("roughnessFactor")).and_then(|v| v.as_f64()).unwrap_or(0.5) as f32;
-                    let emissive = mval
-                        .get("emissiveFactor")
-                        .and_then(|v| v.as_array())
-                        .filter(|a| a.len() >= 3)
-                        .map(|a| [
-                            crate::export::linear_to_srgb(a[0].as_f64().unwrap_or(0.0) as f32),
-                            crate::export::linear_to_srgb(a[1].as_f64().unwrap_or(0.0) as f32),
-                            crate::export::linear_to_srgb(a[2].as_f64().unwrap_or(0.0) as f32),
-                        ])
-                        .unwrap_or([0.0, 0.0, 0.0]);
-                    let exts = mval.get("extensions");
-                    let emissive_strength = exts
-                        .and_then(|e| e.get("KHR_materials_emissive_strength"))
-                        .and_then(|e| e.get("emissiveStrength"))
-                        .and_then(|v| v.as_f64())
-                        .unwrap_or(1.0) as f32;
-                    let transmission = exts
-                        .and_then(|e| e.get("KHR_materials_transmission"))
-                        .and_then(|e| e.get("transmissionFactor"))
-                        .and_then(|v| v.as_f64())
-                        .unwrap_or(0.0) as f32;
-                    let ior = exts
-                        .and_then(|e| e.get("KHR_materials_ior"))
-                        .and_then(|e| e.get("ior"))
-                        .and_then(|v| v.as_f64())
-                        .unwrap_or(1.5) as f32;
-                    let double_sided = mval
-                        .get("doubleSided")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false);
-                    let name = mval.get("name").and_then(|v| v.as_str()).unwrap_or("imported_mat").to_string();
-                    let slot = out.materials.len() as u16;
-                    out.materials.push(Material {
-                        name,
-                        color: col,
-                        metallic,
-                        roughness,
-                        emissive,
-                        emissive_strength,
-                        transmission,
-                        ior,
-                        double_sided,
-                    });
-                    mat_map.insert(mi, slot);
-                    Some(slot)
-                });
+            let mat_slot: Option<u16> = match prim.get("material").and_then(|v| v.as_u64()).map(|mi| mi as usize) {
+                Some(mi) => match mat_map.get(&mi) {
+                    Some(&slot) => Some(slot),
+                    None => match mats_arr.and_then(|a| a.get(mi)) {
+                        Some(mval) => {
+                            let slot = out.materials.len() as u16;
+                            out.materials.push(parse_gltf_material(mval, &mut tex_ctx));
+                            mat_map.insert(mi, slot);
+                            Some(slot)
+                        }
+                        None => None,
+                    },
+                },
+                None => None,
+            };
+
+            // Optional TEXCOORD_0 / TEXCOORD_1 (malformed sets are ignored, geometry still loads)
+            let attrs = prim.get("attributes");
+            let read_set = |name: &str| -> Option<Vec<[f32; 2]>> {
+                let ai = usize::try_from(attrs?.get(name)?.as_u64()?).ok()?;
+                read_vec2_accessor(ai, accessors, buffer_views, bin)
+                    .ok()
+                    .filter(|uv| uv.len() == pos_count)
+            };
+            let uv0 = read_set("TEXCOORD_0");
+            let uv1 = read_set("TEXCOORD_1");
 
             // Read triangle indices (or non-indexed triples)
             let indices: Vec<usize> = if let Some(idx_acc_i) = prim.get("indices").and_then(|v| v.as_u64()) {
@@ -730,27 +988,35 @@ fn read_glb_geometry(
                     if ix >= local_v.len() {
                         return Err("GLB index exceeds POSITION count".into());
                     }
-                    v.push(local_v[ix]);
+                    v.push(ix);
                 }
                 v
             } else {
-                local_v
+                (0..local_v.len()).collect()
             };
 
             for tri in indices.chunks_exact(3) {
                 if face_count >= MAX_IMPORT_FACES {
                     return Err(format!("GLB exceeds max face budget ({MAX_IMPORT_FACES})"));
                 }
-                if tri[0] != tri[1] && tri[1] != tri[2] && tri[2] != tri[0] {
-                    let ordered = if flip_winding {
-                        [tri[0], tri[2], tri[1]]
-                    } else {
-                        [tri[0], tri[1], tri[2]]
-                    };
+                let local = if flip_winding {
+                    [tri[0], tri[2], tri[1]]
+                } else {
+                    [tri[0], tri[1], tri[2]]
+                };
+                let ordered = local.map(|li| local_v[li]);
+                if ordered[0] != ordered[1] && ordered[1] != ordered[2] && ordered[2] != ordered[0] {
                     face_count += 1;
                     let fi = out.add_face(SmallVec::from_slice(&ordered), 0, Some("imported"));
+                    let face = &mut out.faces[fi];
                     if let Some(slot) = mat_slot {
-                        out.faces[fi].mat_id = slot;
+                        face.mat_id = slot;
+                    }
+                    if let Some(uv) = &uv0 {
+                        face.uvs = local.iter().map(|&li| uv[li]).collect();
+                    }
+                    if let Some(uv) = &uv1 {
+                        face.uvs1 = local.iter().map(|&li| uv[li]).collect();
                     }
                 }
             }
@@ -791,7 +1057,7 @@ pub fn read_glb_parts_file(path: &Path, yup: Option<bool>) -> Result<Vec<(String
     let mut bytes = Vec::new();
     file.take(MAX_IMPORT_BYTES as u64 + 1).read_to_end(&mut bytes)
         .map_err(|e| format!("read {}: {e}", path.display()))?;
-    read_glb_parts(&bytes, yup)
+    read_glb_geometry(&bytes, yup, true, path.parent())
 }
 
 /// Convert named static geometry into the explicit boolean union of its solids.
@@ -867,6 +1133,9 @@ pub fn import_mesh_with_opts(path: &Path, yup: Option<bool>) -> Result<PolyMesh,
         .and_then(|s| s.to_str())
         .unwrap_or("");
     let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    if ext.eq_ignore_ascii_case("glb") {
+        return read_glb_bytes_with_base(&bytes, yup, path.parent());
+    }
     import_mesh_bytes_with_opts(&bytes, ext, yup)
 }
 

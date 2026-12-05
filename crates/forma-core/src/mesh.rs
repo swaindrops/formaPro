@@ -5,6 +5,7 @@ use crate::math::{Aabb, Vec3};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 pub type LineageId = u64;
 
@@ -16,6 +17,209 @@ fn default_emissive_strength() -> f32 {
 #[inline]
 fn default_ior() -> f32 {
     1.5
+}
+
+#[inline]
+fn default_one() -> f32 {
+    1.0
+}
+
+/// Encoded image container format. Only formats glTF 2.0 core can embed are supported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum ImageMime {
+    Png,
+    Jpeg,
+}
+
+impl ImageMime {
+    /// IANA media type used for glTF `images[].mimeType`.
+    pub fn mime_str(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+        }
+    }
+
+    /// File extension (without dot) used when writing the image beside an OBJ/MTL.
+    pub fn ext(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpg",
+        }
+    }
+
+    /// Parse a glTF `mimeType` string.
+    pub fn from_mime_str(s: &str) -> Option<Self> {
+        match s {
+            "image/png" => Some(Self::Png),
+            "image/jpeg" | "image/jpg" => Some(Self::Jpeg),
+            _ => None,
+        }
+    }
+}
+
+/// Encoded image held by reference. Equality and hashing use `hash` (FNV-1a 64 of the
+/// encoded bytes), never the bytes themselves.
+///
+/// Serde strategy: `bytes` is `#[serde(skip)]`, so a serialized `ImageRef` is only
+/// `{name, mime, width, height, hash}` and image payloads can never leak into JSON
+/// observations, diffs or MCP output. A deserialized `ImageRef` therefore carries empty
+/// `bytes`; exporters skip such images (see [`ImageRef::has_bytes`]). In-process snapshots
+/// (undo, transactions, checkpoints) clone the `Arc` and keep the bytes.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ImageRef {
+    /// Stem used for exported file names and glTF `image.name`.
+    pub name: String,
+    pub mime: ImageMime,
+    pub width: u32,
+    pub height: u32,
+    /// FNV-1a 64 of `bytes`.
+    pub hash: u64,
+    /// Original encoded bytes, embedded verbatim in GLB.
+    #[serde(skip)]
+    pub bytes: Arc<Vec<u8>>,
+}
+
+impl ImageRef {
+    /// True when the encoded bytes are present (false after a serde round trip).
+    pub fn has_bytes(&self) -> bool {
+        !self.bytes.is_empty()
+    }
+}
+
+impl PartialEq for ImageRef {
+    fn eq(&self, other: &Self) -> bool {
+        self.hash == other.hash
+    }
+}
+
+impl Eq for ImageRef {}
+
+impl std::hash::Hash for ImageRef {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.hash.hash(state);
+    }
+}
+
+impl std::fmt::Debug for ImageRef {
+    // Never print the bytes: Debug output can end up in diagnostics.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImageRef")
+            .field("name", &self.name)
+            .field("mime", &self.mime)
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("hash", &format_args!("{:016x}", self.hash))
+            .field("len", &self.bytes.len())
+            .finish()
+    }
+}
+
+/// Texture wrap mode (glTF sampler `wrapS`/`wrapT`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Wrap {
+    /// glTF `10497`.
+    #[default]
+    Repeat,
+    /// glTF `33071`.
+    Clamp,
+    /// glTF `33648`.
+    Mirror,
+}
+
+impl Wrap {
+    pub fn gltf_code(self) -> u32 {
+        match self {
+            Self::Repeat => 10497,
+            Self::Clamp => 33071,
+            Self::Mirror => 33648,
+        }
+    }
+
+    pub fn from_gltf_code(code: u64) -> Self {
+        match code {
+            33071 => Self::Clamp,
+            33648 => Self::Mirror,
+            _ => Self::Repeat,
+        }
+    }
+}
+
+/// Texture filter (glTF sampler `magFilter`/`minFilter`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Filter {
+    /// glTF `9729`.
+    #[default]
+    Linear,
+    /// glTF `9728`.
+    Nearest,
+}
+
+impl Filter {
+    pub fn gltf_code(self) -> u32 {
+        match self {
+            Self::Linear => 9729,
+            Self::Nearest => 9728,
+        }
+    }
+
+    pub fn from_gltf_code(code: u64) -> Self {
+        // 9728 NEAREST, 9984 NEAREST_MIPMAP_NEAREST, 9986 NEAREST_MIPMAP_LINEAR
+        match code {
+            9728 | 9984 | 9986 => Self::Nearest,
+            _ => Self::Linear,
+        }
+    }
+}
+
+/// 2D UV transform, exported as `KHR_texture_transform` (`rotation` in radians).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct TexTransform {
+    pub offset: [f32; 2],
+    pub rotation: f32,
+    pub scale: [f32; 2],
+}
+
+impl Default for TexTransform {
+    fn default() -> Self {
+        Self {
+            offset: [0.0, 0.0],
+            rotation: 0.0,
+            scale: [1.0, 1.0],
+        }
+    }
+}
+
+/// One image texture slot on a material.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextureRef {
+    pub image: ImageRef,
+    /// UV set: `0` (`TEXCOORD_0`, `Face::uvs`) or `1` (`TEXCOORD_1`, `Face::uvs1`).
+    #[serde(default)]
+    pub tex_coord: u8,
+    #[serde(default)]
+    pub wrap_s: Wrap,
+    #[serde(default)]
+    pub wrap_t: Wrap,
+    #[serde(default)]
+    pub filter: Filter,
+    /// Exported as `KHR_texture_transform` when `Some`.
+    #[serde(default)]
+    pub transform: Option<TexTransform>,
+}
+
+impl TextureRef {
+    /// Texture on UV set 0 with repeat wrapping, linear filtering and no transform.
+    pub fn new(image: ImageRef) -> Self {
+        Self {
+            image,
+            tex_coord: 0,
+            wrap_s: Wrap::Repeat,
+            wrap_t: Wrap::Repeat,
+            filter: Filter::Linear,
+            transform: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -41,6 +245,27 @@ pub struct Material {
     /// Render both sides of faces (emits glTF `doubleSided: true`).
     #[serde(default)]
     pub double_sided: bool,
+    /// `pbrMetallicRoughness.baseColorTexture` (sRGB), multiplied by `color`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_color_tex: Option<TextureRef>,
+    /// `pbrMetallicRoughness.metallicRoughnessTexture` (G = roughness, B = metallic).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metallic_roughness_tex: Option<TextureRef>,
+    /// `normalTexture` (tangent space, +Y up).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal_tex: Option<TextureRef>,
+    /// `normalTexture.scale` (default `1.0`).
+    #[serde(default = "default_one")]
+    pub normal_scale: f32,
+    /// `occlusionTexture` (R channel; may share the ORM image).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occlusion_tex: Option<TextureRef>,
+    /// `occlusionTexture.strength` (default `1.0`).
+    #[serde(default = "default_one")]
+    pub occlusion_strength: f32,
+    /// `emissiveTexture` (sRGB), multiplied by `emissive`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emissive_tex: Option<TextureRef>,
 }
 
 impl Default for Material {
@@ -55,6 +280,13 @@ impl Default for Material {
             transmission: 0.0,
             ior: 1.5,
             double_sided: false,
+            base_color_tex: None,
+            metallic_roughness_tex: None,
+            normal_tex: None,
+            normal_scale: 1.0,
+            occlusion_tex: None,
+            occlusion_strength: 1.0,
+            emissive_tex: None,
         }
     }
 }
@@ -72,6 +304,107 @@ impl Material {
         self.emissive_strength > 1e-4
             && (self.emissive[0] > 1e-6 || self.emissive[1] > 1e-6 || self.emissive[2] > 1e-6)
     }
+
+    /// All texture slots in glTF order: base color, metallic-roughness, normal, occlusion, emissive.
+    pub fn texture_slots(&self) -> [Option<&TextureRef>; 5] {
+        [
+            self.base_color_tex.as_ref(),
+            self.metallic_roughness_tex.as_ref(),
+            self.normal_tex.as_ref(),
+            self.occlusion_tex.as_ref(),
+            self.emissive_tex.as_ref(),
+        ]
+    }
+
+    /// True when any texture slot is set.
+    pub fn is_textured(&self) -> bool {
+        self.texture_slots().iter().any(Option::is_some)
+    }
+
+    /// True when any texture slot samples UV set `set`.
+    pub fn uses_uv_set(&self, set: u8) -> bool {
+        self.texture_slots().iter().flatten().any(|t| t.tex_coord == set)
+    }
+}
+
+/// Faces a recorded UV projection applies to.
+///
+/// Projections resolve their selector when they run and record the result as face lineage
+/// ids, so the recipe keeps targeting the same faces after later edits that preserve lineage.
+/// `Tag` is kept for selectors that are naturally tag based.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub enum UvFaces {
+    /// Every face of the mesh.
+    #[default]
+    All,
+    /// Faces carrying this semantic tag.
+    Tag(String),
+    /// Faces whose `lineage` is in this sorted list.
+    Lineage(Vec<LineageId>),
+}
+
+impl UvFaces {
+    /// True when face `f` is targeted.
+    pub fn matches(&self, f: &Face) -> bool {
+        match self {
+            Self::All => true,
+            Self::Tag(t) => f.has_tag(t),
+            Self::Lineage(ids) => ids.binary_search(&f.lineage).is_ok(),
+        }
+    }
+}
+
+/// One recorded UV operation (Phase 2 projections). Stored on [`PolyMesh::uv_recipe`] so it
+/// can be re-applied at export/render time to faces whose UVs were lost to later edits.
+/// `axis` is `'x'|'y'|'z'`, `scale` is model units per UV repeat, `fit` normalizes to the part
+/// bounding box, `origin` is the projection center, `set` is the UV set (0 or 1).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum UvOp {
+    Planar { axis: char, scale: f64, fit: bool, origin: Option<[f64; 3]>, set: u8, faces: UvFaces },
+    Box { scale: f64, fit: bool, origin: Option<[f64; 3]>, set: u8, faces: UvFaces },
+    Tube { axis: char, scale: f64, fit: bool, origin: Option<[f64; 3]>, set: u8, faces: UvFaces },
+    Sphere { axis: char, origin: Option<[f64; 3]>, set: u8, faces: UvFaces },
+    Quads { set: u8, faces: UvFaces },
+    /// `tile`, `offset` in UV units, `rotate` in degrees.
+    Transform { tile: [f64; 2], offset: [f64; 2], rotate: f64, set: u8, faces: UvFaces },
+}
+
+impl UvOp {
+    /// UV set written by this op.
+    pub fn set(&self) -> u8 {
+        match self {
+            Self::Planar { set, .. }
+            | Self::Box { set, .. }
+            | Self::Tube { set, .. }
+            | Self::Sphere { set, .. }
+            | Self::Quads { set, .. }
+            | Self::Transform { set, .. } => *set,
+        }
+    }
+
+    /// Faces targeted by this op.
+    pub fn faces(&self) -> &UvFaces {
+        match self {
+            Self::Planar { faces, .. }
+            | Self::Box { faces, .. }
+            | Self::Tube { faces, .. }
+            | Self::Sphere { faces, .. }
+            | Self::Quads { faces, .. }
+            | Self::Transform { faces, .. } => faces,
+        }
+    }
+
+    /// Mutable access to the targeted faces.
+    pub fn faces_mut(&mut self) -> &mut UvFaces {
+        match self {
+            Self::Planar { faces, .. }
+            | Self::Box { faces, .. }
+            | Self::Tube { faces, .. }
+            | Self::Sphere { faces, .. }
+            | Self::Quads { faces, .. }
+            | Self::Transform { faces, .. } => faces,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -84,6 +417,9 @@ pub struct Face {
     pub mat_id: u16,
     #[serde(default)]
     pub uvs: Vec<[f32; 2]>,
+    /// Second UV set (`TEXCOORD_1`), one entry per corner when present.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uvs1: Vec<[f32; 2]>,
 }
 
 impl Face {
@@ -95,6 +431,7 @@ impl Face {
             op_id,
             mat_id: 0,
             uvs: Vec::new(),
+            uvs1: Vec::new(),
         }
     }
 
@@ -144,6 +481,10 @@ pub struct PolyMesh {
     #[serde(default)]
     pub weighted_normals: bool,
     next_lineage: LineageId,
+    /// Recorded UV projections (Phase 2), re-applied at export/render time to faces whose
+    /// UVs were lost. Empty for meshes that were never projected.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uv_recipe: Vec<UvOp>,
 }
 
 impl Default for PolyMesh {
@@ -165,6 +506,7 @@ impl PolyMesh {
             smooth_angle_deg: Some(DEFAULT_SMOOTH_ANGLE_DEG),
             weighted_normals: true,
             next_lineage: 1,
+            uv_recipe: Vec::new(),
         }
     }
 
@@ -318,6 +660,40 @@ impl PolyMesh {
                 f.mat_id = id;
             }
         }
+    }
+
+    /// Largest face lineage id in use (0 for a mesh without faces).
+    pub fn max_face_lineage(&self) -> LineageId {
+        self.faces.iter().map(|f| f.lineage).max().unwrap_or(0)
+    }
+
+    /// Renumber face lineage ids (and this mesh's `UvFaces::Lineage` recipe filters) to
+    /// `id + floor`, so they cannot collide with ids `<= floor` of another mesh.
+    ///
+    /// Lineage ids are only unique within one mesh (every primitive numbers from 1). A boolean
+    /// keeps both operands' ids, so a recorded `UvFaces::Lineage` filter of one operand would
+    /// otherwise also match faces that came from the other. Returns `false` (mesh unchanged)
+    /// if the ids would overflow.
+    pub fn shift_lineage_above(&mut self, floor: LineageId) -> bool {
+        if floor == 0 {
+            return true;
+        }
+        let top = self.max_face_lineage().max(self.next_lineage);
+        if top.checked_add(floor).is_none() {
+            return false;
+        }
+        for f in &mut self.faces {
+            f.lineage += floor;
+        }
+        self.next_lineage += floor;
+        for op in &mut self.uv_recipe {
+            if let UvFaces::Lineage(ids) = op.faces_mut() {
+                for id in ids.iter_mut() {
+                    *id = id.saturating_add(floor);
+                }
+            }
+        }
+        true
     }
 
     pub fn alloc_lineage(&mut self) -> LineageId {
@@ -554,15 +930,22 @@ impl PolyMesh {
         out.smooth_angle_deg = self.smooth_angle_deg;
         out.weighted_normals = self.weighted_normals;
         out.next_lineage = self.next_lineage;
+        out.uv_recipe.clone_from(&self.uv_recipe);
         for (fi, f) in self.faces.iter().enumerate() {
             let has_uvs = f.uvs.len() == f.verts.len();
-            if has_uvs {
+            let has_uvs1 = f.uvs1.len() == f.verts.len();
+            if has_uvs || has_uvs1 {
                 for [ca, cb, cc] in self.triangulate_face_corners(fi) {
                     let tri = [f.verts[ca], f.verts[cb], f.verts[cc]];
                     let mut nf = Face::new(SmallVec::from_slice(&tri), f.lineage, f.op_id);
                     nf.tags = f.tags.clone();
                     nf.mat_id = f.mat_id;
-                    nf.uvs = vec![f.uvs[ca], f.uvs[cb], f.uvs[cc]];
+                    if has_uvs {
+                        nf.uvs = vec![f.uvs[ca], f.uvs[cb], f.uvs[cc]];
+                    }
+                    if has_uvs1 {
+                        nf.uvs1 = vec![f.uvs1[ca], f.uvs1[cb], f.uvs1[cc]];
+                    }
                     out.faces.push(nf);
                 }
             } else {
@@ -607,6 +990,9 @@ impl PolyMesh {
             f.verts.reverse();
             if f.uvs.len() == f.verts.len() {
                 f.uvs.reverse();
+            }
+            if f.uvs1.len() == f.verts.len() {
+                f.uvs1.reverse();
             }
         }
     }
@@ -691,14 +1077,19 @@ impl PolyMesh {
         let mut clean_faces: Vec<Face> = Vec::with_capacity(self.faces.len());
         for mut f in self.faces.drain(..) {
             let has_uvs = f.uvs.len() == f.verts.len();
+            let has_uvs1 = f.uvs1.len() == f.verts.len();
             let mut dedup: SmallVec<[usize; 4]> = SmallVec::new();
             let mut dedup_uvs: Vec<[f32; 2]> = Vec::with_capacity(f.uvs.len());
+            let mut dedup_uvs1: Vec<[f32; 2]> = Vec::with_capacity(f.uvs1.len());
             for (idx, &vi) in f.verts.iter().enumerate() {
                 let nvi = remap[vi];
                 if dedup.last().copied() != Some(nvi) {
                     dedup.push(nvi);
                     if has_uvs {
                         dedup_uvs.push(f.uvs[idx]);
+                    }
+                    if has_uvs1 {
+                        dedup_uvs1.push(f.uvs1[idx]);
                     }
                 }
             }
@@ -707,6 +1098,9 @@ impl PolyMesh {
                 if has_uvs {
                     dedup_uvs.pop();
                 }
+                if has_uvs1 {
+                    dedup_uvs1.pop();
+                }
             }
             if dedup.len() < 3 {
                 continue;
@@ -714,6 +1108,9 @@ impl PolyMesh {
             f.verts = dedup;
             if has_uvs {
                 f.uvs = dedup_uvs;
+            }
+            if has_uvs1 {
+                f.uvs1 = dedup_uvs1;
             }
             let v0 = self.verts[f.verts[0]];
             let mut area2 = Vec3::ZERO;
@@ -756,6 +1153,12 @@ impl PolyMesh {
     /// Merge another mesh's geometry and materials into self (disjoint append, no boolean).
     pub fn append_mesh(&mut self, other: &PolyMesh) {
         let offset = self.verts.len();
+        let self_had_faces = !self.faces.is_empty();
+        let self_lineages: Vec<LineageId> = if self_had_faces && !self.uv_recipe.is_empty() && !other.faces.is_empty() {
+            self.faces.iter().map(|f| f.lineage).collect()
+        } else {
+            Vec::new()
+        };
         self.verts.extend_from_slice(&other.verts);
         let default_other_mat = if other.materials.is_empty() && !self.materials.is_empty() && !other.faces.is_empty() {
             Some(self.add_material(Material::default()))
@@ -770,6 +1173,7 @@ impl PolyMesh {
             }
             other.materials.iter().map(|m| self.add_material(m.clone())).collect()
         };
+        let mut lineage_remap: Vec<(LineageId, LineageId)> = Vec::new();
         for f in &other.faces {
             let mut nf = f.clone();
             for vi in &mut nf.verts {
@@ -780,8 +1184,67 @@ impl PolyMesh {
             } else if let Some(def_id) = default_other_mat {
                 nf.mat_id = def_id;
             }
-            nf.lineage = self.alloc_lineage();
+            let new_lineage = self.alloc_lineage();
+            if !other.uv_recipe.is_empty() {
+                lineage_remap.push((nf.lineage, new_lineage));
+            }
+            nf.lineage = new_lineage;
             self.faces.push(nf);
+        }
+        self.merge_uv_recipe(other, self_had_faces, self_lineages, lineage_remap);
+    }
+
+    /// Keep each recipe scoped to the faces it came from when two meshes are merged:
+    /// `All` filters become explicit lineage lists and `other`'s lineage ids are remapped
+    /// to the ids its faces received in `self`.
+    fn merge_uv_recipe(
+        &mut self,
+        other: &PolyMesh,
+        self_had_faces: bool,
+        self_lineages: Vec<LineageId>,
+        mut lineage_remap: Vec<(LineageId, LineageId)>,
+    ) {
+        if !self_lineages.is_empty() {
+            let mut ids = self_lineages;
+            ids.sort_unstable();
+            ids.dedup();
+            for op in &mut self.uv_recipe {
+                if matches!(op.faces(), UvFaces::All) {
+                    *op.faces_mut() = UvFaces::Lineage(ids.clone());
+                }
+            }
+        }
+        if other.uv_recipe.is_empty() {
+            return;
+        }
+        lineage_remap.sort_unstable();
+        for op in &other.uv_recipe {
+            let mut op = op.clone();
+            let remapped = match op.faces() {
+                UvFaces::All if self_had_faces => {
+                    let mut ids: Vec<LineageId> = lineage_remap.iter().map(|&(_, n)| n).collect();
+                    ids.sort_unstable();
+                    ids.dedup();
+                    Some(UvFaces::Lineage(ids))
+                }
+                UvFaces::Lineage(old) => {
+                    let mut ids: Vec<LineageId> = lineage_remap
+                        .iter()
+                        .filter(|(o, _)| old.binary_search(o).is_ok())
+                        .map(|&(_, n)| n)
+                        .collect();
+                    ids.sort_unstable();
+                    ids.dedup();
+                    Some(UvFaces::Lineage(ids))
+                }
+                _ => None,
+            };
+            if let Some(f) = remapped {
+                *op.faces_mut() = f;
+            }
+            if !self.uv_recipe.contains(&op) {
+                self.uv_recipe.push(op);
+            }
         }
     }
 
