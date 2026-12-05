@@ -22,7 +22,7 @@ function printHelp() {
       `  forma-3d lint [--unit UNIT] [--strict|--no-strict] [--raw-box] [--json] [--dialect pipe|compact] [file|-]\n` +
       `  forma-3d render [--scene] [--size 512] [--view quad|front|back|right|left|top|iso] --out preview.png [file|-]\n` +
       `  forma-3d draw [--scene] --out blueprint.svg [file|-]\n` +
-      `  forma-3d spec [--dialect pipe|compact] [--topic deform|curves|uv|remesh|scene] [--gbnf]\n` +
+      `  forma-3d spec [--dialect pipe|compact] [--topic deform|curves|uv|remesh|scene|texture] [--gbnf]\n` +
       `  forma-3d mcp\n` +
       `  forma-3d version | --version | -V\n\n` +
       `KEY OPTIONS:\n` +
@@ -39,7 +39,7 @@ function printHelp() {
       `  --json                Emit machine-readable JSON observation to stdout\n\n` +
       `EXAMPLES:\n` +
       `  forma-3d eval --scene --out scene.glb --render preview.png scene.forma\n` +
-      `  forma-3d spec --topic deform   # also: curves, uv, remesh, scene\n\n` +
+      `  forma-3d spec --topic deform   # also: curves, uv, remesh, scene, texture\n\n` +
       `EXIT CODES:\n` +
       `  0  Success\n` +
       `  1  Script, I/O, or export error\n` +
@@ -97,7 +97,7 @@ async function main() {
       if (a === "--dialect" || a === "-d") {
         dialect = requireVal(args, i++, a, "value (pipe|compact)");
       } else if (a === "--topic" || a === "-t") {
-        topic = requireVal(args, i++, a, "value (deform|curves|uv|remesh|scene)");
+        topic = requireVal(args, i++, a, "value (deform|curves|uv|remesh|scene|texture)");
       } else if (a === "--gbnf") {
         gbnf = true;
       } else if (a.startsWith("-")) {

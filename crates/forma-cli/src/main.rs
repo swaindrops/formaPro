@@ -29,7 +29,7 @@ fn print_help() {
            forma render [--scene] [--no-fs] [--allow-import-dir DIR] [--size 512] [--view quad|front|back|right|left|top|iso] --out preview.png [file|-]\n\
            forma draw [--scene] [--no-fs] [--allow-import-dir DIR] --out blueprint.svg [file|-]\n\
            forma inspect [--unit m|cm|mm|um|in|ft] [--yup|--no-yup] [--json] <file.(glb|obj|stl)>\n\
-           forma spec [--dialect pipe|compact] [--topic deform|curves|uv|remesh|scene] [--gbnf]\n\
+           forma spec [--dialect pipe|compact] [--topic deform|curves|uv|remesh|scene|texture] [--gbnf]\n\
            forma version | --version | -V\n\
            forma --help\n\
          \n\
@@ -48,7 +48,7 @@ fn print_help() {
          \n\
          EXAMPLES:\n\
            forma eval --scene --out scene.glb --render preview.png scene.forma\n\
-           forma spec --topic deform     # also: curves, uv, remesh, scene\n\
+           forma spec --topic deform     # also: curves, uv, remesh, scene, texture\n\
          \n\
          EXIT CODES:\n\
            0  Success\n\
@@ -90,7 +90,7 @@ fn main() {
                     }
                     "--topic" | "-t" => {
                         if i + 1 >= args.len() {
-                            eprintln!("ERR: --topic requires value (deform|curves|uv|remesh|scene)");
+                            eprintln!("ERR: --topic requires value (deform|curves|uv|remesh|scene|texture)");
                             process::exit(2);
                         }
                         topic = Some(args[i + 1].clone());
