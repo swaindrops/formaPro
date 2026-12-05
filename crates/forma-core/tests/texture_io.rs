@@ -551,3 +551,31 @@ fn obj_writes_the_uv_set_the_material_samples() {
     );
     assert!(vts(&both).iter().all(|l| l != "vt 0.125000 0.750000"));
 }
+
+/// Non-finite material numbers must never reach the glTF JSON (they would serialize as `null`).
+#[test]
+fn glb_never_writes_non_finite_texture_numbers() {
+    let mut t = TextureRef::new(image("a.png", 8));
+    t.transform = Some(TexTransform { offset: [f32::INFINITY, 0.5], rotation: f32::NAN, scale: [f32::NEG_INFINITY, 2.0] });
+    let mut m = uv_box();
+    m.assign_material(
+        Material {
+            base_color_tex: Some(t.clone()),
+            normal_tex: Some(t.clone()),
+            normal_scale: f32::INFINITY,
+            occlusion_tex: Some(t),
+            occlusion_strength: f32::NAN,
+            ..Default::default()
+        },
+        None,
+    );
+    let g = parse_glb(&write_glb_bytes(&m, true).expect("glb"));
+    let mat = &g.json["materials"][0];
+    assert!(!mat.to_string().contains("null"), "{mat}");
+    assert_eq!(mat["normalTexture"]["scale"], 1.0);
+    assert_eq!(mat["occlusionTexture"]["strength"], 1.0);
+    let x = &mat["normalTexture"]["extensions"]["KHR_texture_transform"];
+    assert_eq!(x["offset"], serde_json::json!([0.0, 0.5]));
+    assert_eq!(x["rotation"], 0.0);
+    assert_eq!(x["scale"], serde_json::json!([1.0, 2.0]));
+}

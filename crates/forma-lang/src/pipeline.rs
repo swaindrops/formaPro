@@ -687,6 +687,9 @@ impl<'a> Parser<'a> {
             if !(t.offset.iter().chain(t.scale.iter()).all(|x| x.is_finite()) && t.rotation.is_finite()) {
                 return Err(format!("{ctx}: tile/offset/rotate must be finite"));
             }
+            if t.scale.iter().any(|s| *s == 0.0) {
+                return Err(format!("{ctx}: tile must be non-zero"));
+            }
             Some(t)
         } else {
             None
@@ -743,6 +746,9 @@ impl<'a> Parser<'a> {
         }
         if let Some(n) = kw.get("normal_scale") {
             mat.normal_scale = n.as_num(ctx)? as f32;
+            if !mat.normal_scale.is_finite() {
+                return Err(format!("{ctx}: normal_scale must be finite"));
+            }
         }
         if let Some(n) = kw.get("ao_strength") {
             mat.occlusion_strength = (n.as_num(ctx)? as f32).clamp(0.0, 1.0);

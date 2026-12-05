@@ -164,12 +164,14 @@ impl GltfTextureTable {
             info["texCoord"] = serde_json::json!(1);
         }
         if let Some(x) = &t.transform {
+            // Non-finite numbers serialize as JSON `null`, which is not valid glTF.
+            let fin = |v: f32, d: f32| if v.is_finite() { v } else { d };
             used_extensions.insert("KHR_texture_transform");
             info["extensions"] = serde_json::json!({
                 "KHR_texture_transform": {
-                    "offset": x.offset,
-                    "rotation": x.rotation,
-                    "scale": x.scale
+                    "offset": [fin(x.offset[0], 0.0), fin(x.offset[1], 0.0)],
+                    "rotation": fin(x.rotation, 0.0),
+                    "scale": [fin(x.scale[0], 1.0), fin(x.scale[1], 1.0)]
                 }
             });
         }
@@ -238,11 +240,12 @@ fn add_gltf_texture_slots(
         obj["pbrMetallicRoughness"]["metallicRoughnessTexture"] = info;
     }
     if let Some(mut info) = mat.normal_tex.as_ref().and_then(|t| table.texture_info(t, used)) {
-        info["scale"] = serde_json::json!(mat.normal_scale);
+        info["scale"] = serde_json::json!(if mat.normal_scale.is_finite() { mat.normal_scale } else { 1.0 });
         obj["normalTexture"] = info;
     }
     if let Some(mut info) = mat.occlusion_tex.as_ref().and_then(|t| table.texture_info(t, used)) {
-        info["strength"] = serde_json::json!(mat.occlusion_strength);
+        // glTF requires 0..=1; NaN falls back to full strength.
+        info["strength"] = serde_json::json!(if mat.occlusion_strength.is_nan() { 1.0 } else { mat.occlusion_strength.clamp(0.0, 1.0) });
         obj["occlusionTexture"] = info;
     }
     if let Some(info) = mat.emissive_tex.as_ref().and_then(|t| table.texture_info(t, used)) {

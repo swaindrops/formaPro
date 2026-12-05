@@ -106,3 +106,17 @@ fn uv_transform_works_on_natural_uvs_and_survives_a_boolean() {
     let err = eval_script(&mut s, Dialect::Pipe, "p = box(1,1,1) | uv_transform(tile=2)").expect_err("untextured");
     assert!(err.contains("no selected face has UVs"), "{err}");
 }
+
+#[test]
+fn mat_rejects_degenerate_texture_numbers() {
+    let (dir, img) = temp_png("num");
+    let fail = |args: &str| -> String {
+        let mut s = Scene::new();
+        eval_script(&mut s, Dialect::Pipe, &format!("p = box(1,1,1) | mat(\"m\", normal={img}, {args})")).expect_err(args)
+    };
+    assert!(fail("tile=0").contains("tile must be non-zero"));
+    assert!(fail("tile=(2,0)").contains("tile must be non-zero"));
+    assert!(fail("normal_scale=1e400").contains("normal_scale must be finite"));
+    assert!(fail("tile=1e39").contains("must be finite"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
