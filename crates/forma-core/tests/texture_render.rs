@@ -182,7 +182,7 @@ fn missing_uvs_use_export_box_projection() {
     t.filter = Filter::Nearest;
     let bare = with_mat(quad(1.0, false), tex_mat(t.clone()));
     let img = front(&bare);
-    let mut filled = bare.clone();
+    let mut filled = bare;
     forma_core::natural_uv_fill(&mut filled);
     assert!(filled.faces.iter().all(|f| f.uvs.len() == f.verts.len()), "natural fill gives every face UVs");
     assert_eq!(front(&filled), img, "preview uses the export fallback UVs");
