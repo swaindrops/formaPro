@@ -24,7 +24,7 @@
 //! | `Tube` | `u = angle/2pi`, seam at `+axis2` (the back for `z`), front (`-Y` for `z`) at `u=0.5`; `v = -height/scale` |
 //! | `Sphere` | `u` as tube, `v = 0.5 - latitude/pi` (north pole at the image top) |
 //! | `Quads` | Follow Active Quads: connected quad strips laid out by edge length, averaged per edge loop |
-//! | `Transform` | in place on existing UVs about the UV origin: scale by `tile`, rotate by `rotate` degrees, then add `offset` |
+//! | `Transform` | in place on existing UVs about the UV origin: scale by `tile`, rotate by `rotate` degrees, then add `offset`; the same matrix as `KHR_texture_transform` (`u' = c*u + s*v`, `v' = -s*u + c*v`) |
 //!
 //! Tube/sphere seams: per face, each corner's `u` is unwrapped to within 0.5 of the face's first
 //! (non-pole) corner; pole corners (on the axis) take the mean `u` of the face's other corners.
@@ -611,7 +611,9 @@ fn transform_faces(mesh: &mut PolyMesh, faces: &[usize], set: u8, tile: [f64; 2]
         }
         for uv in uv_slot(&mut mesh.faces[fi], set).iter_mut() {
             let (u, v) = (uv[0] as f64 * tile[0], uv[1] as f64 * tile[1]);
-            let (ru, rv) = (u * c - v * s, u * s + v * c);
+            // Same matrix as KHR_texture_transform (`R = [[cos, sin], [-sin, cos]]`), so
+            // `uv_transform(...)` and `mat(tile=, offset=, rotate=)` give the same picture.
+            let (ru, rv) = (u * c + v * s, v * c - u * s);
             *uv = [(ru + offset[0]) as f32, (rv + offset[1]) as f32];
         }
         n += 1;
