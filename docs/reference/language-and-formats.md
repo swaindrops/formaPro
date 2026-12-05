@@ -100,6 +100,26 @@ Query via `forma spec --topic <name>`, `npx forma-3d spec --topic <name>`, `GET 
 | 3D Manufacturing Format | `.3mf` | Export | Declares `model/@unit` | Ready for modern 3D-printing slicers; supports multi-object `--scene` / `scene: true`. |
 | Binary STL | `.stl` | Import + Export | Raw model units (format has no unit field) | Triangulated mesh; supports combined `--scene` / `scene: true`. |
 | Wavefront OBJ | `.obj` | Import + Export | Raw model units (format has no unit field) | Polygons/triangles; supports multi-object `o <name>` `--scene` / `scene: true`. |
-| PNG preview | `.png` | Export | Scale-invariant framed view | Pure-Rust software rasterizer (4-view `quad` default; single views on native CLI); supports `--scene` / `scene: true` to render all named parts together with materials. |
+| PNG preview | `.png` | Export | Scale-invariant framed view | Pure-Rust software rasterizer (4-view `quad` default; single views on native CLI); supports `--scene` / `scene: true` to render all named parts together with materials and base color / emissive textures; `uv` / `uv1` views draw the UV layout (see below). |
 | SVG blueprint | `.svg` | Export | Dimensioned in model units | 3-view orthographic engineering drawing; supports `--scene` / `scene: true` for multi-part scenes. |
 | Blender file | `.blend` | Export (CLI & MCP) | Scaled to meters via glTF bridge | Invokes local Blender (`BLENDER_BIN` or `blender` on `PATH`); supports `--scene` / `scene: true`. |
+
+### Textured previews and UV layout views
+
+The PNG preview shows a material's base color texture (multiplied by `color`) and emissive
+texture with the same lighting, outlines and translucency as untextured parts. It honours the
+texture's UV set, `tile` / `offset` / `rotate` (KHR_texture_transform), `wrap` and `filter`.
+Faces without UVs use the same box projection as the `.glb` export (one repeat per metre).
+Images that cannot be decoded (for example progressive JPEG) show a gray 8x8 checker. Normal,
+metallic-roughness and occlusion maps are exported but not shown in the preview.
+
+![Textured box, quad view](../images/texturing/textured-box-quad.png)
+
+`--view uv` (or MCP `view: "uv"`) draws UV set 0 in the unit square over the base color texture
+(or a checker): a light grid, every face outline, and overlapping UV areas in magenta. `uv1`
+shows the second set. With `--scene` each part is drawn in its own color. A part with no UVs in
+that set returns an error.
+
+![UV layout view](../images/texturing/uv-layout.png)
+
+![Textured scene, iso view](../images/texturing/textured-scene.png)

@@ -38,7 +38,7 @@ function buildToolsSchema(specPipe) {
           size: { type: "integer" },
           view: {
             type: "string",
-            enum: ["quad", "front", "back", "right", "left", "top", "iso"],
+            enum: ["quad", "front", "back", "right", "left", "top", "iso", "uv", "uv1"],
           },
         },
         required: ["code"],
@@ -83,7 +83,7 @@ function buildToolsSchema(specPipe) {
           part: { type: "string" },
           scene: { type: "boolean", description: "All parts." },
           size: { type: "integer", description: "PNG px." },
-          view: { type: "string", description: "quad|front|back|right|left|top|iso" },
+          view: { type: "string", description: "quad|front|back|right|left|top|iso|uv|uv1" },
         },
       },
     },
