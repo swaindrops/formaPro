@@ -17,7 +17,7 @@ cargo build --release -p forma-tex
 forma-tex bake <script.forma|-> --part <name> [options]
 
   --part <name>             Part to bake (required)
-  --uv-set 0|1              UV set to bake into (default 0; set 1 must already exist)
+  --uv-set 0|1              UV set to bake into (default 0; a missing set is unwrapped)
   --size <n> | <w>x<h>      Texture size in texels (default 1024, max 16384)
   --margin <px>             Island margin (default 8)
   --base "<expr>"           Procedural base color (sRGB)
@@ -41,8 +41,8 @@ At least one of `--out` and `--images-dir` is required. The script is evaluated 
 
 If the part has no UVs in set 0, it is unwrapped first with the kernel's LSCM `unwrap`
 (45 degree charts, chart spacing derived from `--margin`). Call `unwrap(...)` in the script
-to control the layout yourself. Set 1 is never created automatically: `--uv-set 1` needs a
-part that already has a second UV set.
+to control the layout yourself. With `--uv-set 1`, a part without a second UV set gets the
+kernel's non-overlapping `lightmap` unwrap (set 0 is left alone).
 
 ### GLB output
 

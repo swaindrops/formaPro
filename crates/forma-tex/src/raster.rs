@@ -8,7 +8,6 @@
 use crate::core_bridge::face_uvs;
 use forma_core::math::Vec3;
 use forma_core::PolyMesh;
-use std::collections::HashMap;
 
 /// Largest supported texture edge in texels.
 pub const MAX_RESOLUTION: u32 = 16384;
@@ -136,101 +135,21 @@ pub(crate) fn any_perpendicular(n: Vec3) -> Vec3 {
     }
 }
 
-/// Per-corner tangents `[x, y, z, w]` for every face, MikkTSpace-style: triangle tangents
-/// are accumulated (angle-weighted) over corners that share vertex, shading normal and UV,
-/// then Gram-Schmidt orthogonalized against the corner normal.
+/// Per-corner tangents `[x, y, z, w]` for every face in UV set `uv_set`, straight from
+/// [`forma_core::tangent::mesh_corner_tangents`]: the same MikkTSpace-style generator (glTF
+/// v-down convention, bitangent `cross(n, t) * w` pointing up the image) the GLB exporter
+/// uses for `TANGENT`, so a baked tangent-space normal map decodes correctly against the
+/// exported mesh. Faces without UVs in that set get a deterministic frame.
 ///
-/// Faces without UVs in `uv_set` get an arbitrary frame. When `forma-core` gains
-/// `tangent.rs` (Phase 4) this should delegate to it so bake and export agree exactly.
-pub fn corner_tangents(mesh: &PolyMesh, uv_set: u8, corner_normals: &[Vec<Vec3>]) -> Vec<Vec<[f64; 4]>> {
-    type Key = (usize, [i32; 3], [u32; 2]);
+/// A mesh whose faces reference missing vertices gets that fallback frame everywhere.
+pub fn corner_tangents(mesh: &PolyMesh, uv_set: u8) -> Vec<Vec<[f64; 4]>> {
     let nv = mesh.verts.len();
-    let mut groups: HashMap<Key, usize> = HashMap::new();
-    let mut acc: Vec<(Vec3, Vec3)> = Vec::new();
-    let mut corner_group: Vec<Vec<Option<usize>>> = Vec::with_capacity(mesh.faces.len());
-
-    for (fi, face) in mesh.faces.iter().enumerate() {
-        let k = face.verts.len();
-        let mut slots = vec![None; k];
-        let uvs = face_uvs(face, uv_set);
-        let cn = corner_normals.get(fi);
-        let valid = face.verts.iter().all(|&v| v < nv);
-        if let (Some(uvs), Some(cn), true) = (uvs, cn, valid) {
-            if cn.len() == k {
-                for (ci, slot) in slots.iter_mut().enumerate() {
-                    let n = cn[ci];
-                    let q = |x: f64| (x * 10_000.0).round() as i32;
-                    let key: Key = (
-                        face.verts[ci],
-                        [q(n.x), q(n.y), q(n.z)],
-                        [uvs[ci][0].to_bits(), uvs[ci][1].to_bits()],
-                    );
-                    let next = acc.len();
-                    let gi = *groups.entry(key).or_insert(next);
-                    if gi == next {
-                        acc.push((Vec3::ZERO, Vec3::ZERO));
-                    }
-                    *slot = Some(gi);
-                }
-                for tri in mesh.triangulate_face_corners(fi) {
-                    let p = [mesh.verts[face.verts[tri[0]]], mesh.verts[face.verts[tri[1]]], mesh.verts[face.verts[tri[2]]]];
-                    let uv = [uvs[tri[0]], uvs[tri[1]], uvs[tri[2]]];
-                    let dp1 = p[1] - p[0];
-                    let dp2 = p[2] - p[0];
-                    let du1 = f64::from(uv[1][0]) - f64::from(uv[0][0]);
-                    let du2 = f64::from(uv[2][0]) - f64::from(uv[0][0]);
-                    // Image-up is -v, so the bitangent follows v' = 1 - v.
-                    let dv1 = f64::from(uv[0][1]) - f64::from(uv[1][1]);
-                    let dv2 = f64::from(uv[0][1]) - f64::from(uv[2][1]);
-                    let det = du1 * dv2 - du2 * dv1;
-                    if !det.is_finite() || det.abs() < 1e-20 {
-                        continue;
-                    }
-                    let t = (dp1 * dv2 - dp2 * dv1) / det;
-                    let b = (dp2 * du1 - dp1 * du2) / det;
-                    if !t.is_finite() || !b.is_finite() || t.len_sq() < 1e-30 || b.len_sq() < 1e-30 {
-                        continue;
-                    }
-                    let (t, b) = (t.normalized(), b.normalized());
-                    for c in 0..3 {
-                        let e1 = (p[(c + 1) % 3] - p[c]).normalized();
-                        let e2 = (p[(c + 2) % 3] - p[c]).normalized();
-                        let angle = e1.dot(e2).clamp(-1.0, 1.0).acos();
-                        if let Some(gi) = slots[tri[c]] {
-                            acc[gi].0 += t * angle;
-                            acc[gi].1 += b * angle;
-                        }
-                    }
-                }
-            }
-        }
-        corner_group.push(slots);
+    if uv_set > 1 || mesh.faces.iter().any(|f| f.verts.iter().any(|&v| v >= nv)) {
+        return mesh.faces.iter().map(|f| vec![[1.0, 0.0, 0.0, 1.0]; f.verts.len()]).collect();
     }
-
-    mesh.faces
-        .iter()
-        .enumerate()
-        .map(|(fi, face)| {
-            (0..face.verts.len())
-                .map(|ci| {
-                    let n = corner_normals
-                        .get(fi)
-                        .and_then(|cn| cn.get(ci))
-                        .copied()
-                        .filter(|n| n.is_finite() && n.len_sq() > 1e-18)
-                        .map_or(Vec3::Z, Vec3::normalized);
-                    let (t_acc, b_acc) = corner_group[fi][ci].map_or((Vec3::ZERO, Vec3::ZERO), |gi| acc[gi]);
-                    let t = t_acc - n * n.dot(t_acc);
-                    let t = if t.is_finite() && t.len_sq() > 1e-18 {
-                        t.normalized()
-                    } else {
-                        any_perpendicular(n)
-                    };
-                    let w = if n.cross(t).dot(b_acc) < 0.0 { -1.0 } else { 1.0 };
-                    [t.x, t.y, t.z, w]
-                })
-                .collect()
-        })
+    forma_core::tangent::mesh_corner_tangents(mesh, uv_set)
+        .into_iter()
+        .map(|face| face.into_iter().map(|t| t.map(f64::from)).collect())
         .collect()
 }
 
@@ -262,7 +181,7 @@ pub fn rasterize(mesh: &PolyMesh, uv_set: u8, width: u32, height: u32) -> Result
     const INTERIOR: f64 = 1e-4;
 
     let corner_normals = mesh.compute_corner_normals();
-    let tangents = corner_tangents(mesh, uv_set, &corner_normals);
+    let tangents = corner_tangents(mesh, uv_set);
     let face_normals: Vec<Vec3> = mesh
         .faces
         .iter()
