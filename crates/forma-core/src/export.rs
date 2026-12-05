@@ -320,9 +320,36 @@ struct PackedGlbPrim {
     normals: Vec<[f32; 3]>,
     uvs: Vec<[f32; 2]>,
     uvs1: Vec<[f32; 2]>,
+    /// `TANGENT` (xyz + handedness), filled only for materials with a normal map.
+    tangents: Vec<[f32; 4]>,
     indices: Vec<u32>,
     bmin: [f32; 3],
     bmax: [f32; 3],
+}
+
+impl PackedGlbPrim {
+    /// Generate tangents from the UV set the normal map samples. Vertices sitting on a UV
+    /// mirror seam are duplicated so each side keeps its own handedness.
+    fn add_tangents(&mut self, tex_coord: u8) {
+        let uvs = if tex_coord == 0 { &self.uvs } else { &self.uvs1 };
+        if uvs.len() != self.positions.len() || uvs.is_empty() {
+            return;
+        }
+        let gen = crate::tangent::generate_indexed(&self.positions, &self.normals, uvs, &self.indices, true);
+        for &src in &gen.source {
+            let src = src as usize;
+            self.positions.push(self.positions[src]);
+            self.normals.push(self.normals[src]);
+            if !self.uvs.is_empty() {
+                self.uvs.push(self.uvs[src]);
+            }
+            if !self.uvs1.is_empty() {
+                self.uvs1.push(self.uvs1[src]);
+            }
+        }
+        self.tangents = gen.tangents;
+        self.indices = gen.indices;
+    }
 }
 
 /// Build per-material-group compacted, unconditionally welded triangle primitives with
@@ -499,15 +526,22 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
         .into_iter()
         .enumerate()
         .filter(|(_, g)| !g.indices.is_empty() && !g.positions.is_empty())
-        .map(|(gid, g)| PackedGlbPrim {
-            gid,
-            positions: g.positions,
-            normals: g.normals,
-            uvs: g.uvs,
-            uvs1: g.uvs1,
-            indices: g.indices,
-            bmin: g.bmin,
-            bmax: g.bmax,
+        .map(|(gid, g)| {
+            let mut prim = PackedGlbPrim {
+                gid,
+                positions: g.positions,
+                normals: g.normals,
+                uvs: g.uvs,
+                uvs1: g.uvs1,
+                tangents: Vec::new(),
+                indices: g.indices,
+                bmin: g.bmin,
+                bmax: g.bmax,
+            };
+            if let Some(t) = mesh.materials.get(gid).and_then(|m| m.normal_tex.as_ref()) {
+                prim.add_tangents(t.tex_coord);
+            }
+            prim
         })
         .collect()
 }
@@ -588,6 +622,17 @@ pub(crate) fn write_named_glb_bytes(
             }
             Some((uv_off, p.uvs1.len() * 8))
         };
+        let tan_slice = if p.tangents.is_empty() {
+            None
+        } else {
+            let off = bin.len();
+            for t in &p.tangents {
+                for c in t {
+                    bin.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+            Some((off, p.tangents.len() * 16))
+        };
 
         let idx_off = bin.len();
         let use_u16 = p.positions.len() < u16::MAX as usize;
@@ -660,6 +705,22 @@ pub(crate) fn write_named_glb_bytes(
             format!(r#","TEXCOORD_1":{uv_acc}"#)
         } else {
             String::new()
+        };
+        let uv1_attr = if let Some((off, blen)) = tan_slice {
+            let bv = bv_idx;
+            let acc = acc_idx;
+            bv_idx += 1;
+            acc_idx += 1;
+            bviews_json.push_str(&format!(
+                r#",{{"buffer":0,"byteOffset":{off},"byteLength":{blen},"target":34962}}"#
+            ));
+            accs_json.push_str(&format!(
+                r#",{{"bufferView":{bv},"componentType":5126,"count":{},"type":"VEC4"}}"#,
+                p.tangents.len(),
+            ));
+            format!(r#"{uv1_attr},"TANGENT":{acc}"#)
+        } else {
+            uv1_attr
         };
 
         let idx_bv = bv_idx;
@@ -894,6 +955,15 @@ pub fn write_scene_glb_bytes_with_options(
                 let uv_acc = accessors.len();
                 accessors.push(serde_json::json!({"bufferView":uv_bv,"componentType":5126,"count":p.uvs1.len(),"type":"VEC2"}));
                 attrs["TEXCOORD_1"] = serde_json::json!(uv_acc);
+            }
+            if !p.tangents.is_empty() {
+                let off = bin.len();
+                for t in &p.tangents { for c in t { bin.extend_from_slice(&c.to_le_bytes()); } }
+                let bv = bviews.len();
+                bviews.push(serde_json::json!({"buffer":0,"byteOffset":off,"byteLength":p.tangents.len()*16,"target":34962}));
+                let acc = accessors.len();
+                accessors.push(serde_json::json!({"bufferView":bv,"componentType":5126,"count":p.tangents.len(),"type":"VEC4"}));
+                attrs["TANGENT"] = serde_json::json!(acc);
             }
 
             let ioff = bin.len();

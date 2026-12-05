@@ -36,6 +36,12 @@ struct UvMeshPrep {
 
 impl UvMeshPrep {
     fn new(mesh: &PolyMesh) -> Self {
+        Self::with_seams(mesh, None)
+    }
+
+    /// Like `new`, but face adjacency never crosses a seam edge, so chart growth,
+    /// absorption and connected-component splits all stop at seams.
+    fn with_seams(mesh: &PolyMesh, seams: Option<&SeamSet>) -> Self {
         let nf = mesh.faces.len();
         let mut face_n = Vec::with_capacity(nf);
         let mut face_c = Vec::with_capacity(nf);
@@ -57,6 +63,19 @@ impl UvMeshPrep {
                 face_nbrs[b].push(a);
             }
         }
+        if let Some(seams) = seams.filter(|s| !s.is_empty()) {
+            // Rebuild adjacency without the seam edges (the unseamed path above stays untouched).
+            for nbrs in &mut face_nbrs {
+                nbrs.clear();
+            }
+            for (key, inc) in &adj.edge_faces {
+                if inc.len() == 2 && !seams.contains(key) {
+                    let (a, b) = (inc[0], inc[1]);
+                    face_nbrs[a].push(b);
+                    face_nbrs[b].push(a);
+                }
+            }
+        }
         for nbrs in &mut face_nbrs {
             nbrs.sort_unstable();
             nbrs.dedup();
@@ -71,6 +90,9 @@ impl UvMeshPrep {
         }
     }
 }
+
+/// Seam edges as sorted global vertex pairs (`edge_key`), e.g. from `EdgeSelector::select`.
+type SeamSet = HashSet<(usize, usize)>;
 
 #[derive(Clone)]
 struct Chart {
@@ -356,14 +378,93 @@ fn count_bad_uv_tris(
     (bad, uv_area_abs)
 }
 
+/// Chart-local vertex ids for a chart that contains seam edges between two of its own faces:
+/// corners at one mesh vertex stay welded only when their faces are linked around that vertex
+/// by non-seam edges, so the seam becomes a real cut (a chart boundary) for LSCM.
+/// Returns `None` when no seam edge is interior to the chart (the plain per-vertex ids apply).
+fn seam_split_local_verts(
+    mesh: &PolyMesh,
+    seams: &SeamSet,
+    faces: &[usize],
+) -> Option<(Vec<Vec<usize>>, Vec<usize>)> {
+    if seams.is_empty() {
+        return None;
+    }
+    // edge -> (chart-local face index, corner index of the edge start) for every use in this chart
+    let mut edge_uses: HashMap<(usize, usize), Vec<(usize, usize)>> = HashMap::with_capacity(faces.len() * 3);
+    let mut corner_base = Vec::with_capacity(faces.len());
+    let mut n_corners = 0usize;
+    for (lfi, &fi) in faces.iter().enumerate() {
+        let vs = &mesh.faces[fi].verts;
+        corner_base.push(n_corners);
+        n_corners += vs.len();
+        for i in 0..vs.len() {
+            edge_uses.entry(edge_key(vs[i], vs[(i + 1) % vs.len()])).or_default().push((lfi, i));
+        }
+    }
+    if !edge_uses.iter().any(|(k, uses)| uses.len() >= 2 && seams.contains(k)) {
+        return None;
+    }
+    let mut parent: Vec<usize> = (0..n_corners).collect();
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    let mut keys: Vec<(usize, usize)> = edge_uses.keys().copied().collect();
+    keys.sort_unstable();
+    for key in keys {
+        if seams.contains(&key) {
+            continue;
+        }
+        let uses = &edge_uses[&key];
+        for w in 1..uses.len() {
+            let (fa, ia) = uses[0];
+            let (fb, ib) = uses[w];
+            let va = &mesh.faces[faces[fa]].verts;
+            let vb = &mesh.faces[faces[fb]].verts;
+            for ca in [ia, (ia + 1) % va.len()] {
+                // corner of face b sitting on the same mesh vertex as corner `ca` of face a
+                let g = va[ca];
+                let cb = if vb[ib] == g { ib } else { (ib + 1) % vb.len() };
+                let ra = find(&mut parent, corner_base[fa] + ca);
+                let rb = find(&mut parent, corner_base[fb] + cb);
+                if ra != rb {
+                    parent[ra.max(rb)] = ra.min(rb);
+                }
+            }
+        }
+    }
+    let mut root_local = vec![usize::MAX; n_corners];
+    let mut local_to_global = Vec::new();
+    let mut face_local_verts = Vec::with_capacity(faces.len());
+    for (lfi, &fi) in faces.iter().enumerate() {
+        let vs = &mesh.faces[fi].verts;
+        let mut lv = Vec::with_capacity(vs.len());
+        for (ci, &g) in vs.iter().enumerate() {
+            let r = find(&mut parent, corner_base[lfi] + ci);
+            if root_local[r] == usize::MAX {
+                root_local[r] = local_to_global.len();
+                local_to_global.push(g);
+            }
+            lv.push(root_local[r]);
+        }
+        face_local_verts.push(lv);
+    }
+    Some((face_local_verts, local_to_global))
+}
+
 /// Project a single chart via planar orthonormal basis (exact 0-distortion for flat charts)
 /// OR Least Squares Conformal Maps (LSCM) via pure-Rust sparse Conjugate Gradient for curved charts!
-fn solve_chart_lscm(mesh: &PolyMesh, faces: &[usize]) -> Chart {
+fn solve_chart_lscm(mesh: &PolyMesh, seams: Option<&SeamSet>, faces: &[usize]) -> Chart {
     let mut g2l: HashMap<usize, usize> = HashMap::new();
     let mut local_to_global: Vec<usize> = Vec::new();
     let mut face_local_verts: Vec<Vec<usize>> = Vec::with_capacity(faces.len());
     let mut area_3d = 0.0f64;
     let mut avg_n = Vec3::ZERO;
+    let seam_split = seams.and_then(|s| seam_split_local_verts(mesh, s, faces));
 
     for &fi in faces {
         let a = mesh.face_area(fi);
@@ -371,6 +472,9 @@ fn solve_chart_lscm(mesh: &PolyMesh, faces: &[usize]) -> Chart {
         let fnm = mesh.face_normal(fi);
         if fnm.len_sq() > 1e-18 {
             avg_n += fnm * a.max(1e-12);
+        }
+        if seam_split.is_some() {
+            continue;
         }
         let mut lv = Vec::with_capacity(mesh.faces[fi].verts.len());
         for &gvi in &mesh.faces[fi].verts {
@@ -382,6 +486,10 @@ fn solve_chart_lscm(mesh: &PolyMesh, faces: &[usize]) -> Chart {
             lv.push(lvi);
         }
         face_local_verts.push(lv);
+    }
+    if let Some((flv, l2g)) = seam_split {
+        face_local_verts = flv;
+        local_to_global = l2g;
     }
 
     let n_verts = local_to_global.len();
@@ -1438,8 +1546,28 @@ fn unwrap_lscm_inner(
     angle_deg: f64,
     margin: f32,
     policy: UvPolicy,
-    mut oracle_out: Option<&mut Vec<SplitOracleGroup>>,
+    oracle_out: Option<&mut Vec<SplitOracleGroup>>,
 ) -> Result<UvStats, String> {
+    let charts = build_charts(mesh, prep, angle_deg, &policy, None, oracle_out);
+    let sizes: Vec<(f64, f64)> = charts.iter().map(|c| (c.w, c.h)).collect();
+    let (best_pack, best_bin) = pack_charts_fractional(&sizes, margin, &policy);
+    let inv_bin = 1.0 / best_bin.max(1e-9);
+    let mut acc = UvStatAcc::new();
+    write_packed_charts(mesh, &charts, &best_pack, inv_bin, 0, &mut acc);
+    Ok(acc.finish(charts.len()))
+}
+
+/// Segment `mesh` into charts and flatten each one (LSCM + ARAP), splitting until no chart has
+/// inverted triangles, wasteful concave bounding boxes or atlas-bloating strips. Chart UVs come
+/// back in model units (UV area == 3D area), so any set of charts shares one texel density.
+fn build_charts(
+    mesh: &PolyMesh,
+    prep: &UvMeshPrep,
+    angle_deg: f64,
+    policy: &UvPolicy,
+    seams: Option<&SeamSet>,
+    mut oracle_out: Option<&mut Vec<SplitOracleGroup>>,
+) -> Vec<Chart> {
     let chart_face_lists = segment_charts(mesh, prep, angle_deg, policy.seed_dot_min, policy.absorb_small);
     let face_nbrs = &prep.face_nbrs;
     let total_mesh_area = prep.total_area;
@@ -1455,7 +1583,7 @@ fn unwrap_lscm_inner(
     let min_child_faces: usize = if split_min_faces <= 4 { 1 } else { 2 };
     let inv_max_depth: usize = 10;
     while let Some((fl, depth)) = pending.pop_front() {
-        let ch = solve_chart_lscm(mesh, &fl);
+        let ch = solve_chart_lscm(mesh, seams, &fl);
 
         // Priority 1: eliminate any inverted or collapsed UV triangles by splitting offending charts
         if ch.bad_tris > 0 && fl.len() >= 2 && depth < inv_max_depth {
@@ -1566,7 +1694,7 @@ fn unwrap_lscm_inner(
                 let mut any_bad = false;
                 for half in [a_faces, b_faces] {
                     for comp in split_connected_components(&half, face_nbrs) {
-                        let sub = solve_chart_lscm(mesh, &comp);
+                        let sub = solve_chart_lscm(mesh, seams, &comp);
                         if sub.bad_tris > 0 {
                             any_bad = true;
                             break;
@@ -1651,7 +1779,7 @@ fn unwrap_lscm_inner(
                 let mut ok = true;
                 for half in [a_faces, b_faces] {
                     for comp in split_connected_components(&half, face_nbrs) {
-                        let sub = solve_chart_lscm(mesh, &comp);
+                        let sub = solve_chart_lscm(mesh, seams, &comp);
                         if sub.bad_tris > ch.bad_tris {
                             ok = false;
                             break;
@@ -1680,9 +1808,12 @@ fn unwrap_lscm_inner(
         }
         final_charts.push(ch);
     }
-    let charts = final_charts;
+    final_charts
+}
 
-    let sizes: Vec<(f64, f64)> = charts.iter().map(|c| (c.w, c.h)).collect();
+/// Legacy atlas pack: `margin` is a fraction of the atlas side; islands may touch the border.
+/// Returns per-chart `(x, y, rot)` in chart units plus the square bin side.
+fn pack_charts_fractional(sizes: &[(f64, f64)], margin: f32, policy: &UvPolicy) -> (Vec<(f64, f64, u8)>, f64) {
     let total_rect_area: f64 = sizes.iter().map(|(w, h)| w * h).sum();
     let max_dim: f64 = sizes.iter().map(|(w, h)| w.max(*h)).fold(0.0, f64::max);
     // Guard NaN/non-finite margins and cap fractional margin so N * m_frac^2 <= 0.45,
@@ -1703,7 +1834,7 @@ fn unwrap_lscm_inner(
     let mut lo = total_rect_area.sqrt().max(max_dim) * 0.96;
     let mut hi = (total_rect_area.sqrt() * 2.5).max(max_dim * 2.0) + 1e-4;
     let mut grow_steps = 0usize;
-    while try_pack_maxrects(&sizes, hi, hi * m_frac, &policy).is_none() {
+    while try_pack_maxrects(sizes, hi, hi * m_frac, policy).is_none() {
         hi *= 1.5;
         grow_steps += 1;
         if !hi.is_finite() || grow_steps >= 64 {
@@ -1715,18 +1846,18 @@ fn unwrap_lscm_inner(
     }
     // Pack with `bin + pad` virtual space so outer edges don't waste an extra full margin,
     // while keeping strict >= margin separation between every pair of islands!
-    let mut mr_pack = try_pack_maxrects(&sizes, hi + hi * m_frac, hi * m_frac, &policy)
+    let mut mr_pack = try_pack_maxrects(sizes, hi + hi * m_frac, hi * m_frac, policy)
         .or_else(|| {
             m_frac = 0.0;
             let safe_hi = (sizes.iter().map(|(w, h)| w.max(*h)).sum::<f64>()).max(1e-3) * 1.1;
             hi = safe_hi;
-            try_pack_maxrects(&sizes, safe_hi, 0.0, &policy)
+            try_pack_maxrects(sizes, safe_hi, 0.0, policy)
         })
         .unwrap_or_else(|| {
             // Ultimate non-panicking strip fallback
             let mut x = 0.0;
             let mut out = Vec::with_capacity(sizes.len());
-            for &(w, _h) in &sizes {
+            for &(w, _h) in sizes {
                 out.push((x, 0.0, false));
                 x += w;
             }
@@ -1737,7 +1868,7 @@ fn unwrap_lscm_inner(
     for _ in 0..16 {
         let mid = 0.5 * (lo + hi);
         let pad = mid * m_frac;
-        if let Some(p) = try_pack_maxrects(&sizes, mid + pad, pad, &policy) {
+        if let Some(p) = try_pack_maxrects(sizes, mid + pad, pad, policy) {
             // Verify all placed islands fit within [0, mid] after removing outer half-pad
             let ok = p.iter().enumerate().all(|(i, &(x, y, rot))| {
                 let (w, h) = if rot { (sizes[i].1, sizes[i].0) } else { sizes[i] };
@@ -1761,16 +1892,75 @@ fn unwrap_lscm_inner(
         .map(|(x, y, rot)| (x, y, if rot { 1 } else { 0 }))
         .collect();
 
-    let inv_bin = 1.0 / best_bin.max(1e-9);
-    let mut total_uv_area = 0.0f64;
-    let mut stretch_sum = 0.0f64;
-    let mut max_stretch = 1.0f64;
-    let mut tri_cnt = 0usize;
-    let mut inverted_tris = 0usize;
-    let mut density_sum = 0.0f64;
-    let mut density_sq_sum = 0.0f64;
-    let mut density_w_sum = 0.0f64;
+    (best_pack, best_bin)
+}
 
+/// Running UV quality sums (area, stretch, texel density) across one or more meshes.
+struct UvStatAcc {
+    total_uv_area: f64,
+    stretch_sum: f64,
+    max_stretch: f64,
+    tri_cnt: usize,
+    inverted_tris: usize,
+    density_sum: f64,
+    density_sq_sum: f64,
+    density_w_sum: f64,
+}
+
+impl UvStatAcc {
+    fn new() -> Self {
+        Self {
+            total_uv_area: 0.0,
+            stretch_sum: 0.0,
+            max_stretch: 1.0,
+            tri_cnt: 0,
+            inverted_tris: 0,
+            density_sum: 0.0,
+            density_sq_sum: 0.0,
+            density_w_sum: 0.0,
+        }
+    }
+
+    fn finish(&self, charts: usize) -> UvStats {
+        let (density_w_sum, density_sum, density_sq_sum) = (self.density_w_sum, self.density_sum, self.density_sq_sum);
+        let texel_cv = if density_w_sum > 1e-12 && density_sum > 1e-12 {
+            let mean_rho = density_sum / density_w_sum;
+            let var_rho = (density_sq_sum / density_w_sum - mean_rho * mean_rho).max(0.0);
+            var_rho.sqrt() / mean_rho
+        } else {
+            0.0
+        };
+        UvStats {
+            charts,
+            utilization: self.total_uv_area.clamp(0.0, 1.0),
+            mean_stretch: if self.tri_cnt > 0 { self.stretch_sum / (self.tri_cnt as f64) } else { 1.0 },
+            max_stretch: self.max_stretch,
+            inverted_tris: self.inverted_tris,
+            texel_cv,
+        }
+    }
+}
+
+/// Place every chart at its packed position, scale by `inv_bin` into `[0, 1]^2` and store the
+/// result on UV set `set` (0 = `Face::uvs`, 1 = `Face::uvs1`).
+fn write_packed_charts(
+    mesh: &mut PolyMesh,
+    charts: &[Chart],
+    best_pack: &[(f64, f64, u8)],
+    inv_bin: f64,
+    set: u8,
+    acc: &mut UvStatAcc,
+) {
+    let UvStatAcc {
+        total_uv_area,
+        stretch_sum,
+        max_stretch,
+        tri_cnt,
+        inverted_tris,
+        density_sum,
+        density_sq_sum,
+        density_w_sum,
+    } = acc;
     for (ci, chart) in charts.iter().enumerate() {
         let (ox, oy, rot) = best_pack[ci];
         let mut packed_uv: Vec<[f32; 2]> = Vec::with_capacity(chart.uvs.len());
@@ -1796,19 +1986,19 @@ fn unwrap_lscm_inner(
                 let signed_a = 0.5 * ((ub[0] - ua[0]) as f64 * (uc[1] - ua[1]) as f64
                     - (uc[0] - ua[0]) as f64 * (ub[1] - ua[1]) as f64);
                 if signed_a < -1e-10 {
-                    inverted_tris += 1;
+                    *inverted_tris += 1;
                 }
                 let uv_a = signed_a.abs();
-                total_uv_area += uv_a;
+                *total_uv_area += uv_a;
                 let va = mesh.verts[mesh.faces[fi].verts[ca]];
                 let vb = mesh.verts[mesh.faces[fi].verts[cb]];
                 let vc = mesh.verts[mesh.faces[fi].verts[cc]];
                 let a3 = 0.5 * (vb - va).cross(vc - va).len();
                 if a3 > 1e-12 && uv_a > 1e-12 {
                     let rho = (uv_a / a3).sqrt();
-                    density_sum += a3 * rho;
-                    density_sq_sum += a3 * rho * rho;
-                    density_w_sum += a3;
+                    *density_sum += a3 * rho;
+                    *density_sq_sum += a3 * rho * rho;
+                    *density_w_sum += a3;
                     // Conformal stretch via ratio of singular values (L2 stretch proxy)
                     let e1_3 = (vb - va).len_sq();
                     let e2_3 = (vc - va).len_sq();
@@ -1819,29 +2009,668 @@ fn unwrap_lscm_inner(
                     let q3 = (e1_3 + e2_3 + e3_3) / (4.0 * 3.0f64.sqrt() * a3);
                     let q2 = (e1_2 + e2_2 + e3_2) / (4.0 * 3.0f64.sqrt() * uv_a);
                     let ratio = (q2 / q3.max(1e-9)).max(q3 / q2.max(1e-9)).clamp(1.0, 20.0);
-                    stretch_sum += ratio;
-                    max_stretch = max_stretch.max(ratio);
-                    tri_cnt += 1;
+                    *stretch_sum += ratio;
+                    *max_stretch = max_stretch.max(ratio);
+                    *tri_cnt += 1;
                 }
             }
-            mesh.faces[fi].uvs = face_uvs;
+            if set == 0 {
+                mesh.faces[fi].uvs = face_uvs;
+            } else {
+                mesh.faces[fi].uvs1 = face_uvs;
+            }
         }
     }
+}
 
-    let texel_cv = if density_w_sum > 1e-12 && density_sum > 1e-12 {
-        let mean_rho = density_sum / density_w_sum;
-        let var_rho = (density_sq_sum / density_w_sum - mean_rho * mean_rho).max(0.0);
-        var_rho.sqrt() / mean_rho
-    } else {
-        0.0
+// ---------------------------------------------------------------------------------------------
+// Phase 4: UV set selection, seams, pixel padding, texel density, lightmaps and shared atlases
+// ---------------------------------------------------------------------------------------------
+
+/// Pixel-accurate atlas settings for a square `res x res` texture.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AtlasPx {
+    /// Texture side in pixels.
+    pub res: u32,
+    /// Minimum gap between two charts in pixels (half of it is kept free along the atlas border).
+    pub pad_px: f64,
+    /// Target pixels per model unit at `res`; `None` fills the atlas as tightly as possible.
+    pub texels: Option<f64>,
+}
+
+/// Options for [`unwrap_with_options`]. `UnwrapOptions::default()` is exactly `unwrap_lscm(mesh, 45, 0.01)`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnwrapOptions {
+    pub angle_deg: f64,
+    /// Fractional island margin, used only when `atlas` is `None`.
+    pub margin: f32,
+    /// Destination UV set: 0 writes `Face::uvs`, 1 writes `Face::uvs1`.
+    pub set: u8,
+    /// Edges (vertex index pairs, any order) that must end up on a chart boundary.
+    pub seams: Vec<(usize, usize)>,
+    pub atlas: Option<AtlasPx>,
+}
+
+impl Default for UnwrapOptions {
+    fn default() -> Self {
+        Self { angle_deg: 45.0, margin: 0.01, set: 0, seams: Vec::new(), atlas: None }
+    }
+}
+
+/// Result of an options-driven unwrap, lightmap or shared atlas.
+#[derive(Debug, Clone, Serialize)]
+pub struct UnwrapReport {
+    pub stats: UvStats,
+    pub set: u8,
+    /// Chart angle actually used (a lightmap may lower it to remove overlaps).
+    pub angle_deg: f64,
+    /// UV units per model unit (uniform across all charts). Pixels per unit = `uv_per_unit * res`.
+    pub uv_per_unit: f64,
+    /// Pixel atlas facts; `None` for the fractional-margin path.
+    pub px: Option<AtlasPxReport>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct AtlasPxReport {
+    pub res: u32,
+    /// Padding actually guaranteed between charts, in pixels (below the request only when the
+    /// request cannot fit that many charts).
+    pub pad_px: f64,
+    /// Achieved pixels per model unit at `res`.
+    pub texels: f64,
+    /// Requested density, if any.
+    pub texels_target: Option<f64>,
+    /// False when the requested density did not fit the unit square and was scaled down.
+    pub target_met: bool,
+}
+
+fn validate_set(set: u8) -> Result<(), String> {
+    if set > 1 {
+        return Err(format!("unwrap: set must be 0 or 1, got {set}"));
+    }
+    Ok(())
+}
+
+fn validate_atlas_px(px: &AtlasPx) -> Result<(), String> {
+    if px.res < 8 || px.res > 16384 {
+        return Err(format!("unwrap: res must be within 8..=16384, got {}", px.res));
+    }
+    if !px.pad_px.is_finite() || px.pad_px < 0.0 {
+        return Err(format!("unwrap: pad must be a non-negative pixel count, got {}", px.pad_px));
+    }
+    if let Some(t) = px.texels {
+        if !t.is_finite() || t <= 0.0 {
+            return Err(format!("unwrap: texels must be a positive pixels-per-unit value, got {t}"));
+        }
+    }
+    Ok(())
+}
+
+/// Pixel-padded atlas pack. Every chart keeps `pad` between itself and any other chart and
+/// `pad / 2` to the atlas border, where `pad = bin * pad_frac`. With `fixed_bin` the charts are
+/// packed at exactly that scale when they fit; otherwise the smallest feasible bin is searched.
+/// Returns `(placements, bin, pad_frac_used, fixed_bin_used)`.
+fn pack_charts_px(
+    sizes: &[(f64, f64)],
+    pad_frac: f64,
+    fixed_bin: Option<f64>,
+    policy: &UvPolicy,
+) -> (Vec<(f64, f64, u8)>, f64, f64, bool) {
+    let conv = |p: Vec<(f64, f64, bool)>| -> Vec<(f64, f64, u8)> {
+        p.into_iter().map(|(x, y, rot)| (x, y, u8::from(rot))).collect()
     };
+    let mut m = if pad_frac.is_finite() { pad_frac.clamp(0.0, 0.25) } else { 0.0 };
+    if !sizes.is_empty() && m > 0.0 {
+        // n * m^2 <= 0.45 keeps the padding alone from filling the atlas.
+        m = m.min((0.45 / sizes.len() as f64).sqrt());
+    }
+    if let Some(b) = fixed_bin.filter(|b| b.is_finite() && *b > 0.0) {
+        if let Some(p) = try_pack_maxrects(sizes, b, b * m, policy) {
+            return (conv(p), b, m, true);
+        }
+    }
+    let total_rect_area: f64 = sizes.iter().map(|(w, h)| w * h).sum();
+    let max_dim: f64 = sizes.iter().map(|(w, h)| w.max(*h)).fold(0.0, f64::max);
+    let mut lo = total_rect_area.sqrt().max(max_dim) * 0.96;
+    let mut hi = (total_rect_area.sqrt() * 2.5).max(max_dim * 2.0) + 1e-4;
+    let mut best = None;
+    for _ in 0..64 {
+        if let Some(p) = try_pack_maxrects(sizes, hi, hi * m, policy) {
+            best = Some(p);
+            break;
+        }
+        hi *= 1.5;
+        if !hi.is_finite() {
+            break;
+        }
+    }
+    let Some(mut best) = best else {
+        // Non-panicking last resort: one unpadded row.
+        let mut x = 0.0f64;
+        let mut out = Vec::with_capacity(sizes.len());
+        for &(w, _h) in sizes {
+            out.push((x, 0.0, 0u8));
+            x += w;
+        }
+        return (out, x.max(max_dim).max(1e-4), 0.0, false);
+    };
+    let mut best_bin = hi;
+    for _ in 0..18 {
+        let mid = 0.5 * (lo + hi);
+        if let Some(p) = try_pack_maxrects(sizes, mid, mid * m, policy) {
+            best = p;
+            best_bin = mid;
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    (conv(best), best_bin, m, false)
+}
 
-    Ok(UvStats {
-        charts: charts.len(),
-        utilization: total_uv_area.clamp(0.0, 1.0),
-        mean_stretch: if tri_cnt > 0 { stretch_sum / (tri_cnt as f64) } else { 1.0 },
-        max_stretch,
-        inverted_tris,
-        texel_cv,
+fn px_report(px: &AtlasPx, bin: f64, pad_frac_used: f64, fixed_used: bool) -> AtlasPxReport {
+    let res = px.res as f64;
+    AtlasPxReport {
+        res: px.res,
+        pad_px: pad_frac_used * res,
+        texels: res / bin.max(1e-12),
+        texels_target: px.texels,
+        target_met: px.texels.is_none() || fixed_used,
+    }
+}
+
+fn seam_set(mesh: &PolyMesh, seams: &[(usize, usize)]) -> SeamSet {
+    let nv = mesh.verts.len();
+    seams
+        .iter()
+        .filter(|&&(a, b)| a != b && a < nv && b < nv)
+        .map(|&(a, b)| edge_key(a, b))
+        .collect()
+}
+
+/// Unwrap with Phase 4 options: target UV set, forced seams, pixel padding and texel density.
+/// With default options this is `unwrap_lscm` (byte-identical UVs).
+pub fn unwrap_with_options(mesh: &mut PolyMesh, opts: &UnwrapOptions) -> Result<UnwrapReport, String> {
+    if mesh.faces.is_empty() || mesh.verts.is_empty() {
+        return Err("unwrap: empty mesh".into());
+    }
+    validate_set(opts.set)?;
+    if let Some(px) = &opts.atlas {
+        validate_atlas_px(px)?;
+    }
+    let seams = seam_set(mesh, &opts.seams);
+    let base_prep = UvMeshPrep::new(mesh);
+    let arm = predict_policy_arm_cached(
+        mesh,
+        opts.angle_deg,
+        &base_prep.face_n,
+        &base_prep.face_c,
+        &base_prep.face_a,
+        base_prep.total_area,
+        &base_prep.adj,
+    );
+    let policy = UV_POLICY_ARMS[arm];
+    let seamed_prep;
+    let (prep, seams_opt) = if seams.is_empty() {
+        (&base_prep, None)
+    } else {
+        seamed_prep = UvMeshPrep::with_seams(mesh, Some(&seams));
+        (&seamed_prep, Some(&seams))
+    };
+    let charts = build_charts(mesh, prep, opts.angle_deg, &policy, seams_opt, None);
+    let sizes: Vec<(f64, f64)> = charts.iter().map(|c| (c.w, c.h)).collect();
+    let (pack, bin, px) = match &opts.atlas {
+        None => {
+            let (pack, bin) = pack_charts_fractional(&sizes, opts.margin, &policy);
+            (pack, bin, None)
+        }
+        Some(px) => {
+            let res = px.res as f64;
+            let (pack, bin, m, fixed) = pack_charts_px(&sizes, px.pad_px / res, px.texels.map(|t| res / t), &policy);
+            (pack, bin, Some(px_report(px, bin, m, fixed)))
+        }
+    };
+    let inv_bin = 1.0 / bin.max(1e-9);
+    let mut acc = UvStatAcc::new();
+    write_packed_charts(mesh, &charts, &pack, inv_bin, opts.set, &mut acc);
+    Ok(UnwrapReport {
+        stats: acc.finish(charts.len()),
+        set: opts.set,
+        angle_deg: opts.angle_deg,
+        uv_per_unit: inv_bin,
+        px,
     })
+}
+
+fn face_set_uvs(f: &crate::mesh::Face, set: u8) -> &[[f32; 2]] {
+    if set == 0 { &f.uvs } else { &f.uvs1 }
+}
+
+/// Number of UV triangle pairs (across all `meshes`, one shared UV space) whose interiors overlap
+/// by more than `1e-6` UV units. Triangles that only share an edge or a vertex do not count.
+/// Exact separating-axis test on the stored `f32` coordinates, accelerated by a uniform grid.
+pub fn count_uv_overlaps(meshes: &[&PolyMesh], set: u8) -> usize {
+    let mut tris: Vec<[[f64; 2]; 3]> = Vec::new();
+    for mesh in meshes {
+        for (fi, f) in mesh.faces.iter().enumerate() {
+            let uvs = face_set_uvs(f, set);
+            if uvs.len() != f.verts.len() {
+                continue;
+            }
+            for [a, b, c] in mesh.triangulate_face_corners(fi) {
+                let t = [a, b, c].map(|i| [uvs[i][0] as f64, uvs[i][1] as f64]);
+                let area2 = (t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[2][0] - t[0][0]) * (t[1][1] - t[0][1]);
+                if area2.is_finite() && area2.abs() > 1e-13 {
+                    tris.push(t);
+                }
+            }
+        }
+    }
+    let n = tris.len();
+    if n < 2 {
+        return 0;
+    }
+    let bbox = |t: &[[f64; 2]; 3]| -> [f64; 4] {
+        [
+            t[0][0].min(t[1][0]).min(t[2][0]),
+            t[0][1].min(t[1][1]).min(t[2][1]),
+            t[0][0].max(t[1][0]).max(t[2][0]),
+            t[0][1].max(t[1][1]).max(t[2][1]),
+        ]
+    };
+    let boxes: Vec<[f64; 4]> = tris.iter().map(bbox).collect();
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for b in &boxes {
+        x0 = x0.min(b[0]);
+        y0 = y0.min(b[1]);
+        x1 = x1.max(b[2]);
+        y1 = y1.max(b[3]);
+    }
+    let g = ((n as f64).sqrt().ceil() as usize).clamp(1, 512);
+    let sx = g as f64 / (x1 - x0).max(1e-12);
+    let sy = g as f64 / (y1 - y0).max(1e-12);
+    let cell = |x: f64, y: f64| -> (usize, usize) {
+        (
+            (((x - x0) * sx) as usize).min(g - 1),
+            (((y - y0) * sy) as usize).min(g - 1),
+        )
+    };
+    let mut grid: Vec<Vec<u32>> = vec![Vec::new(); g * g];
+    for (i, b) in boxes.iter().enumerate() {
+        let (cx0, cy0) = cell(b[0], b[1]);
+        let (cx1, cy1) = cell(b[2], b[3]);
+        for cy in cy0..=cy1 {
+            for cx in cx0..=cx1 {
+                grid[cy * g + cx].push(i as u32);
+            }
+        }
+    }
+    const EPS: f64 = 1e-6;
+    let overlaps = |a: &[[f64; 2]; 3], b: &[[f64; 2]; 3]| -> bool {
+        for t in [a, b] {
+            for k in 0..3 {
+                let p = t[k];
+                let q = t[(k + 1) % 3];
+                let (nx, ny) = (q[1] - p[1], p[0] - q[0]);
+                let len = (nx * nx + ny * ny).sqrt();
+                if len < 1e-15 {
+                    continue;
+                }
+                let (nx, ny) = (nx / len, ny / len);
+                let proj = |tri: &[[f64; 2]; 3]| -> (f64, f64) {
+                    let d = tri.map(|v| v[0] * nx + v[1] * ny);
+                    (d[0].min(d[1]).min(d[2]), d[0].max(d[1]).max(d[2]))
+                };
+                let (a0, a1) = proj(a);
+                let (b0, b1) = proj(b);
+                if a1.min(b1) - a0.max(b0) <= EPS {
+                    return false;
+                }
+            }
+        }
+        true
+    };
+    let mut count = 0usize;
+    for cy in 0..g {
+        for cx in 0..g {
+            let items = &grid[cy * g + cx];
+            for (ii, &i) in items.iter().enumerate() {
+                let bi = &boxes[i as usize];
+                for &j in &items[ii + 1..] {
+                    let bj = &boxes[j as usize];
+                    let ix = bi[0].max(bj[0]);
+                    let iy = bi[1].max(bj[1]);
+                    if bi[2].min(bj[2]) - ix <= EPS || bi[3].min(bj[3]) - iy <= EPS {
+                        continue;
+                    }
+                    // Count each pair once: in the cell holding the low corner of the bbox overlap.
+                    if cell(ix, iy) != (cx, cy) {
+                        continue;
+                    }
+                    if overlaps(&tris[i as usize], &tris[j as usize]) {
+                        count += 1;
+                    }
+                }
+            }
+        }
+    }
+    count
+}
+
+/// UV islands of one set: faces joined across mesh edges whose two endpoints carry identical UVs
+/// on both sides. Faces without UVs in `set` are left out. Deterministic order (by lowest face).
+pub fn uv_islands(mesh: &PolyMesh, set: u8) -> Vec<Vec<usize>> {
+    let nf = mesh.faces.len();
+    let has = |fi: usize| {
+        let f = &mesh.faces[fi];
+        let uvs = face_set_uvs(f, set);
+        !uvs.is_empty() && uvs.len() == f.verts.len()
+    };
+    let mut parent: Vec<usize> = (0..nf).collect();
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    // (edge key) -> first use: (face, uv at low vertex, uv at high vertex)
+    type EdgeUse = (usize, [u32; 2], [u32; 2]);
+    let mut seen: HashMap<(usize, usize), Vec<EdgeUse>> = HashMap::new();
+    let bits = |uv: [f32; 2]| -> [u32; 2] { [(uv[0] + 0.0).to_bits(), (uv[1] + 0.0).to_bits()] };
+    for fi in 0..nf {
+        if !has(fi) {
+            continue;
+        }
+        let f = &mesh.faces[fi];
+        let uvs = face_set_uvs(f, set);
+        let k = f.verts.len();
+        for i in 0..k {
+            let j = (i + 1) % k;
+            let (a, b) = (f.verts[i], f.verts[j]);
+            let (ua, ub) = if a <= b { (bits(uvs[i]), bits(uvs[j])) } else { (bits(uvs[j]), bits(uvs[i])) };
+            let uses = seen.entry(edge_key(a, b)).or_default();
+            for &(of, oa, ob) in uses.iter() {
+                if oa == ua && ob == ub {
+                    let (ra, rb) = (find(&mut parent, of), find(&mut parent, fi));
+                    if ra != rb {
+                        parent[ra.max(rb)] = ra.min(rb);
+                    }
+                }
+            }
+            uses.push((fi, ua, ub));
+        }
+    }
+    let mut slot = vec![usize::MAX; nf];
+    let mut out: Vec<Vec<usize>> = Vec::new();
+    for fi in 0..nf {
+        if !has(fi) {
+            continue;
+        }
+        let r = find(&mut parent, fi);
+        if slot[r] == usize::MAX {
+            slot[r] = out.len();
+            out.push(Vec::new());
+        }
+        out[slot[r]].push(fi);
+    }
+    out
+}
+
+/// Rebuild packable charts from UVs already stored on `set`: islands keep their shape and are
+/// rescaled to model units so they share one texel density. `None` when the set is incomplete,
+/// degenerate or self-overlapping (the caller then unwraps from scratch).
+fn charts_from_existing(mesh: &PolyMesh, set: u8) -> Option<Vec<Chart>> {
+    for f in &mesh.faces {
+        let uvs = face_set_uvs(f, set);
+        if uvs.len() != f.verts.len() || uvs.iter().any(|uv| !uv[0].is_finite() || !uv[1].is_finite()) {
+            return None;
+        }
+    }
+    if count_uv_overlaps(&[mesh], set) > 0 {
+        return None;
+    }
+    let mut charts = Vec::new();
+    for faces in uv_islands(mesh, set) {
+        let mut key_local: HashMap<(usize, [u32; 2]), usize> = HashMap::new();
+        let mut uvs: Vec<[f64; 2]> = Vec::new();
+        let mut face_local_verts = Vec::with_capacity(faces.len());
+        let mut area_3d = 0.0f64;
+        for &fi in &faces {
+            let f = &mesh.faces[fi];
+            let fuv = face_set_uvs(f, set);
+            area_3d += mesh.face_area(fi).max(0.0);
+            let mut lv = Vec::with_capacity(f.verts.len());
+            for (ci, &g) in f.verts.iter().enumerate() {
+                let uv = fuv[ci];
+                let key = (g, [(uv[0] + 0.0).to_bits(), (uv[1] + 0.0).to_bits()]);
+                let id = *key_local.entry(key).or_insert_with(|| {
+                    uvs.push([uv[0] as f64, uv[1] as f64]);
+                    uvs.len() - 1
+                });
+                lv.push(id);
+            }
+            face_local_verts.push(lv);
+        }
+        let mut uv_area = 0.0f64;
+        for (idx, &fi) in faces.iter().enumerate() {
+            let lv = &face_local_verts[idx];
+            for [ca, cb, cc] in mesh.triangulate_face_corners(fi) {
+                let (a, b, c) = (uvs[lv[ca]], uvs[lv[cb]], uvs[lv[cc]]);
+                uv_area += 0.5 * ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs();
+            }
+        }
+        let scale = if area_3d <= 1e-12 {
+            1.0
+        } else if uv_area > 1e-14 {
+            (area_3d / uv_area).sqrt()
+        } else {
+            return None;
+        };
+        let (mut min_u, mut min_v) = (f64::INFINITY, f64::INFINITY);
+        let (mut max_u, mut max_v) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for uv in &uvs {
+            min_u = min_u.min(uv[0]);
+            max_u = max_u.max(uv[0]);
+            min_v = min_v.min(uv[1]);
+            max_v = max_v.max(uv[1]);
+        }
+        for uv in &mut uvs {
+            uv[0] = (uv[0] - min_u) * scale;
+            uv[1] = (uv[1] - min_v) * scale;
+        }
+        charts.push(Chart {
+            faces,
+            face_local_verts,
+            uvs,
+            w: ((max_u - min_u) * scale).max(1e-5),
+            h: ((max_v - min_v) * scale).max(1e-5),
+            bad_tris: 0,
+        });
+    }
+    if charts.is_empty() { None } else { Some(charts) }
+}
+
+/// Chart angles tried by [`lightmap_unwrap`] and [`atlas_pack`] until no UV triangles overlap.
+const LIGHTMAP_ANGLES: [f64; 4] = [66.0, 45.0, 30.0, 15.0];
+
+/// Non-overlapping lightmap unwrap into UV set 1 (`Face::uvs1`) with `pad_px` pixels between
+/// charts of a `res x res` texture. Starts with 66 degree charts and lowers the angle only if
+/// an exact UV triangle test still finds an overlap. `Face::uvs` is not touched.
+pub fn lightmap_unwrap(mesh: &mut PolyMesh, res: u32, pad_px: f64) -> Result<UnwrapReport, String> {
+    let mut last: Option<(PolyMesh, UnwrapReport)> = None;
+    for angle_deg in LIGHTMAP_ANGLES {
+        let mut trial = mesh.clone();
+        let opts = UnwrapOptions {
+            angle_deg,
+            set: 1,
+            atlas: Some(AtlasPx { res, pad_px, texels: None }),
+            ..UnwrapOptions::default()
+        };
+        let rep = unwrap_with_options(&mut trial, &opts)?;
+        let clean = rep.stats.inverted_tris == 0 && count_uv_overlaps(&[&trial], 1) == 0;
+        last = Some((trial, rep));
+        if clean {
+            break;
+        }
+    }
+    let (trial, rep) = last.ok_or("lightmap: unwrap failed")?;
+    *mesh = trial;
+    Ok(rep)
+}
+
+/// Options for [`atlas_pack`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct AtlasOptions {
+    pub set: u8,
+    pub px: AtlasPx,
+    /// Chart angle for parts that have to be unwrapped.
+    pub angle_deg: f64,
+    /// Keep the charts a part already has on `set` (when complete and overlap-free).
+    pub reuse: bool,
+}
+
+impl Default for AtlasOptions {
+    fn default() -> Self {
+        Self { set: 1, px: AtlasPx { res: 1024, pad_px: 4.0, texels: None }, angle_deg: 66.0, reuse: true }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AtlasReport {
+    /// Whole-atlas statistics (`charts` and `utilization` cover every part).
+    pub stats: UvStats,
+    pub px: AtlasPxReport,
+    /// Per part, in input order: `(chart count, charts were reused)`.
+    pub parts: Vec<(usize, bool)>,
+}
+
+/// Pack the charts of several meshes into one shared `[0, 1]^2` atlas on UV set `opts.set`.
+/// Every chart is laid out in model units before packing, so all parts end up with the same
+/// texel density. Only UVs are written; geometry and the other UV set are untouched.
+pub fn atlas_pack(meshes: &mut [&mut PolyMesh], opts: &AtlasOptions) -> Result<AtlasReport, String> {
+    if meshes.is_empty() {
+        return Err("atlas: needs at least one part".into());
+    }
+    validate_set(opts.set).map_err(|e| e.replacen("unwrap", "atlas", 1))?;
+    validate_atlas_px(&opts.px).map_err(|e| e.replacen("unwrap", "atlas", 1))?;
+    let mut per_mesh: Vec<Vec<Chart>> = Vec::with_capacity(meshes.len());
+    let mut parts = Vec::with_capacity(meshes.len());
+    let mut pack_policy = UV_POLICY_ARMS[0];
+    for (mi, mesh) in meshes.iter().enumerate() {
+        if mesh.faces.is_empty() || mesh.verts.is_empty() {
+            return Err(format!("atlas: part {} is an empty mesh", mi + 1));
+        }
+        if opts.reuse {
+            if let Some(charts) = charts_from_existing(mesh, opts.set) {
+                parts.push((charts.len(), true));
+                per_mesh.push(charts);
+                continue;
+            }
+        }
+        let prep = UvMeshPrep::new(mesh);
+        let mut chosen: Option<Vec<Chart>> = None;
+        let mut angles = vec![opts.angle_deg];
+        angles.extend(LIGHTMAP_ANGLES.iter().copied().filter(|a| *a < opts.angle_deg));
+        for angle_deg in angles {
+            let arm = predict_policy_arm_cached(
+                mesh,
+                angle_deg,
+                &prep.face_n,
+                &prep.face_c,
+                &prep.face_a,
+                prep.total_area,
+                &prep.adj,
+            );
+            let policy = UV_POLICY_ARMS[arm];
+            if per_mesh.is_empty() {
+                pack_policy = policy;
+            }
+            let charts = build_charts(mesh, &prep, angle_deg, &policy, None, None);
+            // Self-check each part alone (unpadded row layout is enough to expose chart self-overlap).
+            let mut probe = (**mesh).clone();
+            let sizes: Vec<(f64, f64)> = charts.iter().map(|c| (c.w, c.h)).collect();
+            let (pack, bin, _, _) = pack_charts_px(&sizes, 0.0, None, &policy);
+            let mut acc = UvStatAcc::new();
+            write_packed_charts(&mut probe, &charts, &pack, 1.0 / bin.max(1e-9), opts.set, &mut acc);
+            let clean = acc.inverted_tris == 0 && count_uv_overlaps(&[&probe], opts.set) == 0;
+            chosen = Some(charts);
+            if clean {
+                break;
+            }
+        }
+        let charts = chosen.unwrap_or_default();
+        parts.push((charts.len(), false));
+        per_mesh.push(charts);
+    }
+    let sizes: Vec<(f64, f64)> = per_mesh.iter().flatten().map(|c| (c.w, c.h)).collect();
+    if sizes.is_empty() {
+        return Err("atlas: no charts to pack".into());
+    }
+    let res = opts.px.res as f64;
+    let (pack, bin, m, fixed) = pack_charts_px(&sizes, opts.px.pad_px / res, opts.px.texels.map(|t| res / t), &pack_policy);
+    let inv_bin = 1.0 / bin.max(1e-9);
+    let mut acc = UvStatAcc::new();
+    let mut at = 0usize;
+    for (mesh, charts) in meshes.iter_mut().zip(&per_mesh) {
+        write_packed_charts(mesh, charts, &pack[at..at + charts.len()], inv_bin, opts.set, &mut acc);
+        at += charts.len();
+    }
+    Ok(AtlasReport { stats: acc.finish(sizes.len()), px: px_report(&opts.px, bin, m, fixed), parts })
+}
+
+#[cfg(test)]
+mod phase4_tests {
+    use super::*;
+    use crate::mesh::{Face, LineageId};
+
+    /// 2x2 grid of unit quads in the XY plane (9 vertices, row-major).
+    fn grid_2x2() -> PolyMesh {
+        let mut m = PolyMesh::new();
+        for y in 0..3 {
+            for x in 0..3 {
+                m.verts.push(Vec3::new(x as f64, y as f64, 0.0));
+            }
+        }
+        for y in 0..2usize {
+            for x in 0..2usize {
+                let a = y * 3 + x;
+                m.faces.push(Face::new(vec![a, a + 1, a + 4, a + 3], LineageId::default(), 1));
+            }
+        }
+        m
+    }
+
+    #[test]
+    fn seam_inside_a_chart_splits_only_the_cut_vertices() {
+        let m = grid_2x2();
+        let faces = [0usize, 1, 2, 3];
+        // Slit from the centre (4) to the bottom edge midpoint (1): the chart stays connected.
+        let seams: SeamSet = [edge_key(1, 4)].into_iter().collect();
+        let (flv, l2g) = seam_split_local_verts(&m, &seams, &faces).expect("seam is interior");
+        assert_eq!(l2g.len(), 10, "vertex 1 is duplicated, the centre stays welded");
+        assert_eq!(l2g.iter().filter(|&&g| g == 1).count(), 2);
+        assert_eq!(l2g.iter().filter(|&&g| g == 4).count(), 1);
+        assert_ne!(flv[0][1], flv[1][0], "the two faces along the slit use different copies of vertex 1");
+        // A seam on a chart boundary (or absent from the chart) changes nothing.
+        let outer: SeamSet = [edge_key(0, 1)].into_iter().collect();
+        assert!(seam_split_local_verts(&m, &outer, &faces).is_none());
+
+        // End to end: the slit chart still unwraps without inversions or overlaps.
+        let mut m = m;
+        let rep = unwrap_with_options(&mut m, &UnwrapOptions { seams: vec![(4, 1)], ..Default::default() }).expect("unwrap");
+        assert_eq!(rep.stats.inverted_tris, 0);
+        assert_eq!(rep.stats.charts, 1);
+        assert_eq!(count_uv_overlaps(&[&m], 0), 0);
+
+        // A seam that separates the grid in two: no chart spans both sides.
+        let mut m2 = grid_2x2();
+        unwrap_with_options(&mut m2, &UnwrapOptions { seams: vec![(1, 4), (4, 7)], ..Default::default() }).expect("unwrap");
+        let islands = uv_islands(&m2, 0);
+        assert!(islands.len() >= 2);
+        for island in &islands {
+            let left = island.iter().filter(|&&fi| fi % 2 == 0).count();
+            assert!(left == 0 || left == island.len(), "island {island:?} crosses the seam");
+        }
+    }
 }
