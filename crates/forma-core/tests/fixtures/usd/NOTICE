@@ -16,3 +16,12 @@ limitations under the License.
 
 The expected values checked in `tests/usd_crate.rs` follow that repository's
 `file_formats/tests/test_binary.py`.
+
+The files under text/usda/ and text/baseline/ are copied unmodified from the
+Alliance for OpenUSD (AOUSD) core specification supplemental compliance suite
+(core-spec-supplemental, release dec2025, file_formats/tests/assets/text/).
+
+Copyright (c) Alliance for OpenUSD and contributors.
+Licensed under the Apache License, Version 2.0
+(http://www.apache.org/licenses/LICENSE-2.0). They are used here only as
+test data for Forma's USDA reader.

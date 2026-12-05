@@ -4,7 +4,7 @@
 //!   forma eval [--dialect pipe|compact] [--unit m|cm|mm|um|in|ft] [--up y|z] [--strict|--no-strict] [--no-fs] [--allow-import-dir DIR] [--json] [--scene] [--out FILE] [--render PNG] [--draw SVG] [file|-]
 //!   forma render [--scene] [--no-fs] [--allow-import-dir DIR] [--size 512] [--view quad|front|back|right|left|top|iso|uv|uv1] --out preview.png [file|-]
 //!   forma draw [--scene] [--no-fs] [--allow-import-dir DIR] --out blueprint.svg [file|-]
-//!   forma inspect [--unit m|cm|mm|um|in|ft] [--yup|--no-yup] [--json] <file.(glb|obj|stl)>
+//!   forma inspect [--unit m|cm|mm|um|in|ft] [--yup|--no-yup] [--json] <file.(glb|obj|stl|usda|usdc|usd|usdz)>
 //!   forma spec [--dialect pipe|compact] [--topic TOPIC] [--gbnf]
 //!   forma version | --version | -V
 
@@ -28,7 +28,7 @@ fn print_help() {
            forma lint [--unit UNIT] [--strict|--no-strict] [--no-fs] [--allow-import-dir DIR] [--raw-box] [--json] [--dialect pipe|compact] [file|-]\n\
            forma render [--scene] [--no-fs] [--allow-import-dir DIR] [--size 512] [--view quad|front|back|right|left|top|iso|uv|uv1] --out preview.png [file|-]\n\
            forma draw [--scene] [--no-fs] [--allow-import-dir DIR] --out blueprint.svg [file|-]\n\
-           forma inspect [--unit m|cm|mm|um|in|ft] [--yup|--no-yup] [--json] <file.(glb|obj|stl)>\n\
+           forma inspect [--unit m|cm|mm|um|in|ft] [--yup|--no-yup] [--json] <file.(glb|obj|stl|usda|usdc|usd|usdz)>\n\
            forma spec [--dialect pipe|compact] [--topic deform|curves|uv|remesh|scene|texture] [--gbnf]\n\
            forma version | --version | -V\n\
            forma --help\n\
@@ -182,13 +182,22 @@ fn main() {
                 }
             }
             let Some(path_str) = mesh_file else {
-                eprintln!("ERR: `forma inspect` requires a mesh file (.glb, .obj, or .stl)");
+                eprintln!("ERR: `forma inspect` requires a mesh file (.glb, .obj, .stl, or .usda/.usdc/.usd/.usdz)");
                 process::exit(2);
             };
             let path = PathBuf::from(&path_str);
             let t0 = std::time::Instant::now();
-            match forma_core::import::import_mesh_with_opts(&path, yup) {
-                Ok(mesh) => {
+            let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+            let imported = if forma_core::usd::is_usd_ext(ext) {
+                std::fs::read(&path)
+                    .map_err(|e| format!("read {}: {e}", path.display()))
+                    .and_then(|b| forma_core::usd::import_usd_mesh(&b, path.parent(), yup))
+                    .map(|(m, rep)| (m, rep.skipped))
+            } else {
+                forma_core::import::import_mesh_with_opts(&path, yup).map(|m| (m, Vec::new()))
+            };
+            match imported {
+                Ok((mesh, notes)) => {
                     let inv = MeshInvariants::compute(&mesh);
                     let feats = forma_core::features::extract_features(&mesh);
                     let ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -196,11 +205,14 @@ fn main() {
                         .file_stem()
                         .and_then(|s| s.to_str())
                         .unwrap_or("mesh");
-                    let text = format!(
+                    let mut text = format!(
                         "OK [{ms:.2}ms]\n{}\n{}",
                         inv.summary_line(name),
                         feats.summary(name, unit)
                     );
+                    for note in &notes {
+                        text.push_str(&format!("\nnote: usd import: {note}"));
+                    }
                     if as_json {
                         println!(
                             "{}",
