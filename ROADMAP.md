@@ -7,6 +7,7 @@ A quick look at what works today, what's up next, and where to jump in. See [`CO
 - **Watertight pure-Rust mesh kernel:** booleans (with multi-hole batching), bevels, shell, crease-aware Catmull-Clark `subsurf`, voxel `remesh`, QEM `decimate`, `pipe`, `loft`, `sweep`, `thread`, `text3d`, and linear/radial patterns.
 - **`Forma-Pipe` & strict safety:** semantic selectors, relational placement (`on`, `align`), `clearance()` / `section()` queries, transactional rollback, strict-by-default manifold checks, and GBNF grammar.
 - **Zero-GPU visuals & I/O:** ~4 ms 4-view studio PNG renderer, vector SVG blueprints, `.glb`/`.obj`/`.stl` import, and `.glb`/`.step`/`.3mf`/`.stl`/`.obj`/`.svg`/`.blend` export.
+- **Texture mapping:** image slots on `mat()` (base, ORM, normal, occlusion, emissive), projections (`uv_planar`/`uv_box`/`uv_tube`/`uv_sphere`/`uv_quads`/`uv_transform`), `unwrap` seams and texel density, `lightmap`, shared `atlas`, a second UV set, textured previews and `uv`/`uv1` layout views, GLB (`KHR_texture_transform`, `TEXCOORD_1`, `TANGENT`) and OBJ + MTL export. Companion baker crate `forma-tex` (opt-in, not a default member) bakes procedurals, ambient occlusion, blended box projection and high-to-low normals. See [`docs/texturing.md`](docs/texturing.md).
 - **3D Printing Addon (`forma-print` Tier 1):** Opt-in workspace crate (`crates/forma-print`, excluded from `default-members` — `0 bytes` core impact) with 18 printer profiles, 9 materials, 6 heat-set insert specs, 9 pure-Rust DFM checks, 4-view DFM heatmap PNGs, auto-orientation, Deflate AMS/MMU `.3mf` + mm `.step` export, opt-in `--mcp` server, offline research RAG KB (`research/`), and a 222-test E2E suite (`tests/e2e/`).
 - **Distribution:** ~1.7–1.8 MB native CLI/MCP, ~0.8 MB WASM npm package (`forma-3d`), and opt-in `forma-server`.
 
@@ -25,4 +26,4 @@ A quick look at what works today, what's up next, and where to jump in. See [`CO
 To keep Forma's modeling kernel fast and tiny, these are planned as separate companion apps/addons that consume Forma's `.glb` output rather than living in core:
 
 - **Headless PBR / EEVEE-style renderer** (a dedicated headless rendering app inspired by Blender's renderer and EEVEE).
-- **Character rigging, skinning, shape keys, animation retargeting, and map baking.**
+- **Character rigging, skinning, shape keys, animation retargeting, and map baking beyond the `forma-tex` baker.**

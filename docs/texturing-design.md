@@ -1,7 +1,9 @@
 # Texture Mapping: Design Spec
 
-Status: in progress on branch `texture-mapping`. This is the shared contract every
-texture-mapping change is built against. User-facing docs live in `docs/texturing.md`.
+Status: all five phases are implemented on branch `texture-mapping`. This file is now a
+design record: the contract the feature was built against, plus an [As built](#as-built-notes)
+section listing where the code differs from it. User-facing docs live in
+[`docs/texturing.md`](texturing.md). Where this record and the code disagree, the code wins.
 
 ## Goals
 
@@ -111,7 +113,7 @@ geometry edits (booleans, bevels). See Phase 2.
 - `encode_png_rgba(w, h, &[u8]) -> Vec<u8>` (reuse the existing encoder in `render.rs`;
   refactor it into `image.rs` if cleaner).
 
-## Phase 1: texture slots and round trip
+## Phase 1: texture slots and round trip (implemented)
 
 - GLB export: `images` (bufferView + `mimeType`, deduped by hash), `samplers`, `textures`,
   material texture slots with `texCoord`, `normalTexture.scale`, `occlusionTexture.strength`,
@@ -134,7 +136,7 @@ geometry edits (booleans, bevels). See Phase 2.
 - If a textured material lands on faces without UVs, export keeps today's fallback (world box
   projection, 1 UV per model unit).
 
-## Phase 2: projections and transforms (`forma-core/src/uv_project.rs`)
+## Phase 2: projections and transforms (`forma-core/src/uv_project.rs`) (implemented)
 
 Operators, all accepting `faces=<selector>` and `set=0|1`:
 
@@ -164,7 +166,7 @@ Operators, all accepting `faces=<selector>` and `set=0|1`:
   projection by face tag: `side|bore|profile|loft|thread` tube about the patch's dominant axis
   (square texels), `surface` sphere, `tube|sweep` follow-quads, anything else box (1 per unit).
 
-## Phase 3: textured preview (`render.rs`)
+## Phase 3: textured preview (`render.rs`) (implemented)
 
 - Carry per-corner UVs and the material's base color texture into render triangles; the
   camera is orthographic so affine interpolation is exact. Bilinear sampling, wrap modes,
@@ -173,7 +175,7 @@ Operators, all accepting `faces=<selector>` and `set=0|1`:
   unit square. Reachable from the CLI/MCP like other views.
 - Untextured renders stay byte-identical.
 
-## Phase 4: second UV set, seams, density, tangents
+## Phase 4: second UV set, seams, density, tangents (implemented)
 
 - `unwrap(..., set=0|1, seams=<edge selector>, res=1024, pad=4, texels=)`: seams force
   chart cuts on the selected edges; `res` + `pad` give margins in pixels; `texels` targets
@@ -185,7 +187,7 @@ Operators, all accepting `faces=<selector>` and `set=0|1`:
   (position, normal, uv) group, Gram-Schmidt, handedness sign in `w`). Export `TANGENT` only
   when a primitive's material has `normal_tex` and the group has UVs.
 
-## Phase 5: `crates/forma-tex` (opt-in, not a default member)
+## Phase 5: `crates/forma-tex` (opt-in, not a default member) (implemented)
 
 Library + `forma-tex` binary, modeled on `forma-print`.
 
@@ -197,3 +199,62 @@ Library + `forma-tex` binary, modeled on `forma-print`.
   image (Blender Box Blend), ambient occlusion by ray casting, high-to-low normal map,
   ORM packing.
 - Writes PNGs, assigns them to the part's material, and exports GLB.
+
+## As built notes
+
+Deviations from the spec above, found by reading the code. None changes the Hard rules.
+
+### Data model and images
+
+- `ImageRef::bytes` is `#[serde(skip)]`. A serialized part carries name, mime, size and hash but not
+  the pixels, so JSON observations and snapshots never contain image bytes. A deserialized
+  `ImageRef` has no bytes: exporters skip it (`has_bytes()`), and the preview draws a gray checker.
+  Equality is by `hash`.
+- `uv_ready_mesh()` is the single entry point for exporters and the renderer. It replays the recipe,
+  then fills natural UVs, and returns the mesh unchanged (borrowed) when nothing is needed.
+- `render_tex.rs` holds the textured shading and UV views. The preview ignores normal, ORM and
+  occlusion maps (no tangent frames, no PBR lighting).
+
+### Language
+
+- `mat()` rejects `tile`, `offset`, `rotate`, `wrap`, `filter`, `uv`, `normal_scale` and `ao_strength`
+  when no image keyword is present. `orm=` together with `mr=` or `ao=` is an error.
+- Neutral factors: a base map resets `color` to white (alpha kept), `mr`/`orm` set metallic and
+  roughness to 1, `emissive_map` sets emissive to `(1,1,1)`, each only if not set explicitly.
+- Image paths resolve against the current working directory (not the script's directory) and the
+  CLI filesystem guard (`--no-fs`) blocks them.
+- `uv_transform` operates only on existing UVs. It errors with "project first" when no selected face
+  has UVs in the set, and natural UVs do not count because they are not stored.
+- `unwrap(...)` with any of `set`, `seams`, `res`, `pad`, `texels` takes a separate path; plain
+  `unwrap()` output and its report line are unchanged.
+- `atlas()` is a statement (not a pipe op) and has two extra keywords: `angle=66` and `reuse=true`.
+- `lightmap` retries with chart angles 66, 45, 30, 15 until no UV triangles overlap.
+
+### Natural UVs
+
+- Chosen by face tag, as the Phase 2 notes say. The spec's phrase "1 per unit" for the box fallback is
+  not what the code does: the box scale is the part's largest bounding-box dimension, so the default
+  is unit independent. Tube patches use `scale = 2 pi r` (square texels) and are centered on the patch.
+  The text in `forma spec --topic texture` and the old note in `docs/reference/language-and-formats.md`
+  still said "1 repeat per unit"; the reference page is corrected with this change.
+- Natural UVs fill every UV set that a textured material reads (set 1 too, when `uv=1`).
+
+### Export
+
+- OBJ writes `vt` for UV set 0 only. The MTL carries `Kd`, `Ke`, `Pr`, `Pm`, `map_Kd`, `map_Pr` and
+  `map_Pm` (with `-imfchan g|b`), `map_Bump -bm` plus `norm`, `map_Ka -imfchan r`, `map_Ke`.
+  Tile and offset become `-s` and `-o` (v offset adjusted for the flip); `clamp` becomes
+  `-clamp on`. Rotation and mirror wrap are not representable and are dropped.
+- GLB `TANGENT` is written only for primitive groups whose material has a normal map.
+
+### forma-tex
+
+- The baker computes its own tangents (angle weighted, per vertex/normal/UV group) and does not use
+  `forma-core/src/tangent.rs`. They should be unified so the baked normal map and the exported
+  `TANGENT` agree exactly.
+- Procedurals are evaluated in model coordinates, not part-local coordinates. A part moved away from
+  the origin gets a different slice of the pattern, and `wave(type=rings)` centers on the axis
+  through the origin.
+- `--out` writes a GLB with maps assigned to every material of the part; baked channels set their
+  factors to 1. No MCP server (it would need a JSON dependency).
+- Output PNGs are lightly compressed.

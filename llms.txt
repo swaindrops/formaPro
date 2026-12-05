@@ -20,6 +20,7 @@
 - [lib/workerd.mjs](lib/workerd.mjs): Zero-boilerplate Cloudflare Workers entry (`workerd` condition, statically imports `../wasm/forma.wasm`)
 - [sandbox/forma.py](sandbox/forma.py): Zero-dependency Python wrapper for air-gapped sandboxes (ChatGPT VM / Code Interpreter, AWS Lambda Python layers, Colab, Modal); auto-handles `noexec` mounts
 - [docs/README.md](docs/README.md): Diataxis onboarding hub ([tutorial](docs/tutorials/first-part.md), [how-to guides](docs/how-to/embed-wasm-js.md), [CLI/API/format references](docs/reference/apis.md), [why Forma & architecture](docs/explanation/architecture.md))
+- [docs/texturing.md](docs/texturing.md): Texture mapping guide (mat() image slots, uv_* projections, unwrap/lightmap/atlas, textured previews, `forma-tex` baker, GLB/OBJ export); examples in [examples/texturing](examples/texturing/README.md)
 - [docs/VERIFICATION_REPORT.md](docs/VERIFICATION_REPORT.md): Independent geometric, slicer, Blender import, fuzz, and MCP verification
 - [docs/EXTENDED_BENCHMARK_REPORT.md](docs/EXTENDED_BENCHMARK_REPORT.md): Full 12-model / 9-lab cross-lab & reasoning-effort scaling study
 
@@ -82,6 +83,6 @@ cargo build --release
 ## MCP Tools (`forma-mcp`, 721 o200k tokens total)
 
 1. `eval({ code, strict? })` — Run transactional Forma-Pipe code (auto-rollback on error; scalar variables persist across calls); returns compact ~100-token diff (`V`, `F`, `WT`, `NM`, `B`, `g` genus, `vol`, `bbox`, `size`, tags, query results).
-2. `inspect({ part?, topic? })` — Return current scene summary without mutating state, compiled CAD facts for `part` (planes, bores/bosses, symmetry, wall thickness), or an on-demand domain spec (`deform|curves|uv|remesh|scene`).
+2. `inspect({ part?, topic? })` — Return current scene summary without mutating state, compiled CAD facts for `part` (planes, bores/bosses, symmetry, wall thickness), or an on-demand domain spec (`deform|curves|uv|remesh|scene|texture`).
 3. `tx({ action: "checkpoint"|"rollback"|"undo"|"reset", tag? })` — Instant O(1) copy-on-write state control (snapshots both geometry and scalar variables).
 4. `export({ path, part?, scene?, size? })` — Export to `.glb` (PBR + UVs), `.step`, `.3mf`, `.stl`, `.obj`, `.svg` blueprint, `.blend` (via Blender bridge), or render a 4-view `.png` preview (`scene: true` exports/renders all named parts together for `.glb`, `.blend`, `.png`, and `.svg`).

@@ -1,0 +1,12 @@
+# A bracket with a painted color map on UV set 0 and a baked occlusion map on UV set 1.
+# lightmap() writes a non-overlapping layout into set 1 and leaves set 0 alone.
+# Bake the AO with forma-tex (see README.md), then view the layout with --view uv1.
+bracket = box(1.2, 0.8, 0.12, z0=0)
+  | add(box(1.2, 0.12, 0.6, z0=0), at=(0, -0.34, 0))
+  | add(cyl(0.16, 0.3, z0=0.12), at=(0.3, 0.1, 0))
+  | cut(cyl(0.07, 0.6, z0=-0.1), at=(0.3, 0.1, 0))
+  | cut(cyl(0.05, 0.6, z0=-0.1), at=[(-0.45, 0.1, 0), (-0.15, 0.1, 0)])
+  | bevel(vertical, 0.02)
+  | uv_box(scale=0.5)
+  | mat("steel", base="textures/uvgrid.png", metallic=0.2, roughness=0.5)
+  | lightmap(res=512, pad=4)
