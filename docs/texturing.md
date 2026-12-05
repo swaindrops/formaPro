@@ -137,7 +137,7 @@ Details:
 - `origin=(x,y,z)` sets the projection center, like Blender's Object coordinates with an empty. The default center is the world origin, not the part center. If the part is far from the origin, use `fit=true` or give `origin=`.
 - Tube and sphere: the seam sits at the back, and the front (the `-Y` side for `axis=z`) is at `u=0.5`. Faces that cross the seam are unwrapped so they do not smear. The north pole of a sphere is the top edge of the image.
 - Positional arguments work: `uv_tube(z, 1, fit=true)`, `uv_box(0.5)`.
-- If `faces=` matches nothing, you get an error. `uv_transform` on faces that have no UVs also errors ("project first").
+- If `faces=` matches nothing, you get an error. `uv_transform` on a textured part with only natural UVs stores those natural UVs first, then transforms them. On an untextured part with no UVs it errors ("project first").
 
 Example: a bottle with a label. `fit=true` makes the image cover the bottle once around and once top to bottom.
 
@@ -290,7 +290,7 @@ General form:
 forma-tex bake script.forma --part <name> [options]
 ```
 
-It evaluates the script, takes the named part, and writes PNGs (`--images-dir`) and/or a GLB with the maps already applied (`--out`). At least one of those two is required. If the part has no set 0 UVs it is unwrapped for you. Set 1 is never created for you: run `lightmap()` first, then pass `--uv-set 1`.
+It evaluates the script, takes the named part, and writes PNGs (`--images-dir`) and/or a GLB with the maps already applied (`--out`). At least one of those two is required. If the part has no set 0 UVs it is unwrapped for you. With `--uv-set 1`, a part without a second UV set gets the kernel's non-overlapping `lightmap` unwrap first (set 0 is left alone).
 
 Full option list: [`crates/forma-tex/README.md`](../crates/forma-tex/README.md) or `forma-tex --help`.
 
@@ -390,7 +390,7 @@ Sizes: `--size 1024` by default, up to 16384. The baker keeps about 80 bytes per
 | Format | Textures | UV sets | Tangents | Notes |
 |---|---|---|---|---|
 | **GLB** (`--out x.glb`) | Embedded images (stored once per unique image), samplers (wrap, filter), all five slots | `TEXCOORD_0`, `TEXCOORD_1` | `TANGENT` written for materials with a normal map | `KHR_texture_transform` for `tile/offset/rotate`, listed in `extensionsUsed` only. `normalTexture.scale` and `occlusionTexture.strength` kept. Multi-part `--scene` works. |
-| **OBJ + MTL** (`--out x.obj`) | `<stem>.mtl` and the images beside it as `<stem>_<image>.<ext>` | `vt` for set 0 only | none | See below. Writing to a byte buffer (no file path) keeps UVs but skips the MTL. |
+| **OBJ + MTL** (`--out x.obj`) | `<stem>.mtl` and the images beside it as `<stem>_<image>.<ext>` | one `vt` channel (set 0, or set 1 for maps that sample only set 1) | none | See below. Writing to a byte buffer (no file path) keeps UVs but skips the MTL. |
 | STL, 3MF, STEP | none | none | none | Geometry only. |
 
 GLB is the full-fidelity route. Forma also reads textured GLBs back with `load("file.glb")`: images, samplers, UV sets, transforms and slots survive a load and export round trip.
@@ -431,7 +431,7 @@ Collected from the design record and the code.
 - **Projection center is the world origin** unless you pass `origin=` or `fit=true`.
 - **Tube and sphere projections smear on caps and poles.** Pole corners take the mean `u` of their face. Projecting walls only (`faces=`) avoids the cap smear.
 - **`uv_transform` needs UVs.** It errors on faces without any. Natural UVs are filled at export time and are not visible to it.
-- **Natural UVs are not stored.** They are computed at render and export, so a script that then calls `uv_transform` gets the "project first" error. Project explicitly first.
+- **Natural UVs are computed at render and export.** `uv_transform` stores them first on textured parts. Recorded projections replay in the part's current position after `move`/`rot`/`scale`; project after placing the part.
 - **OBJ/MTL** loses set 1, rotation and tangents (above).
 - **Atlas and lightmap.** `lightmap` retries with smaller chart angles if it finds overlaps, but a very dense or tiny feature can still leave overlaps; the report says `overlaps=N` and a warning is printed. Check with `--view uv1` (magenta).
 - **Baking.**
@@ -439,7 +439,7 @@ Collected from the design record and the code.
   - Only the 0..1 tile is baked. Overlapping charts are reported and the lowest face index wins.
   - Procedural patterns use model coordinates, not part-local ones, so moving a part changes the pattern.
   - Colors blend in sRGB, not linear.
-  - Tangents are computed in the baker and in the exporter separately. A viewer that derives its own tangents can differ slightly at UV seams.
+  - The baker and the GLB exporter share one tangent generator, so baked normal maps match the exported `TANGENT`. Tangents ignore a material's `rotate=` or negative `tile=`; use `uv_transform` to rotate a normal-mapped surface.
   - AO with `scene=1` counts a high-resolution helper mesh as an occluder. Keep helpers out of the scene or leave `scene` off.
   - No MCP server for `forma-tex` yet.
   - Memory grows with the square of the size (see above).

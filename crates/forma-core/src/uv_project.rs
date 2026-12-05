@@ -24,7 +24,7 @@
 //! | `Tube` | `u = angle/2pi`, seam at `+axis2` (the back for `z`), front (`-Y` for `z`) at `u=0.5`; `v = -height/scale` |
 //! | `Sphere` | `u` as tube, `v = 0.5 - latitude/pi` (north pole at the image top) |
 //! | `Quads` | Follow Active Quads: connected quad strips laid out by edge length, averaged per edge loop |
-//! | `Transform` | in place on existing UVs about the UV origin: scale by `tile`, rotate by `rotate` degrees, then add `offset` |
+//! | `Transform` | in place on existing UVs about the UV origin: scale by `tile`, rotate by `rotate` degrees, then add `offset`; the same matrix as `KHR_texture_transform` (`u' = c*u + s*v`, `v' = -s*u + c*v`) |
 //!
 //! Tube/sphere seams: per face, each corner's `u` is unwrapped to within 0.5 of the face's first
 //! (non-pole) corner; pole corners (on the axis) take the mean `u` of the face's other corners.
@@ -96,6 +96,34 @@ pub fn apply_uv_recipe(mesh: &mut PolyMesh) {
         let refill: Vec<usize> = (0..mesh.faces.len()).filter(|&fi| !face_has_uvs(&mesh.faces[fi], set)).collect();
         if refill.is_empty() {
             continue;
+        }
+        // A `uv_transform` recorded on natural UVs (textured part, never projected): rebuilt
+        // faces that only a transform covers get their natural UVs first, so the replayed
+        // transform lands on them like it did on the faces that kept their UVs.
+        if mesh.materials.iter().any(Material::is_textured) {
+            let mut mask = vec![false; mesh.faces.len()];
+            let mut any = false;
+            for &fi in &refill {
+                let f = &mesh.faces[fi];
+                let (mut projected, mut transformed) = (false, false);
+                for op in recipe.iter().filter(|op| op.set() == set && op.faces().matches(f)) {
+                    if matches!(op, UvOp::Transform { .. }) {
+                        transformed = true;
+                    } else {
+                        projected = true;
+                    }
+                }
+                if transformed && !projected {
+                    mask[fi] = true;
+                    any = true;
+                }
+            }
+            if any {
+                let size = mesh.aabb().size();
+                let extent = size.x.max(size.y).max(size.z);
+                let box_scale = if extent.is_finite() && extent > 0.0 { extent } else { 1.0 };
+                natural_fill_set(mesh, set, Some(&mask), size.len(), box_scale);
+            }
         }
         for op in recipe.iter().filter(|op| op.set() == set) {
             let targets: Vec<usize> = refill.iter().copied().filter(|&fi| op.faces().matches(&mesh.faces[fi])).collect();
@@ -182,14 +210,23 @@ pub fn natural_uv_fill(mesh: &mut PolyMesh) {
     let extent = size.x.max(size.y).max(size.z);
     let box_scale = if extent.is_finite() && extent > 0.0 { extent } else { 1.0 };
     for set in 0..=1u8 {
+        natural_fill_set(mesh, set, None, diag, box_scale);
+    }
+}
+
+/// [`natural_uv_fill`] for one UV set, optionally limited to the faces flagged in `only`.
+fn natural_fill_set(mesh: &mut PolyMesh, set: u8, only: Option<&[bool]>, diag: f64, box_scale: f64) {
+    {
         let todo: Vec<usize> = (0..mesh.faces.len())
             .filter(|&fi| {
                 let f = &mesh.faces[fi];
-                !face_has_uvs(f, set) && face_material(mesh, f).is_some_and(|m| m.uses_uv_set(set))
+                only.is_none_or(|mask| mask.get(fi).copied().unwrap_or(false))
+                    && !face_has_uvs(f, set)
+                    && face_material(mesh, f).is_some_and(|m| m.uses_uv_set(set))
             })
             .collect();
         if todo.is_empty() {
-            continue;
+            return;
         }
         for kind in [NaturalKind::Tube, NaturalKind::Sphere, NaturalKind::Quads, NaturalKind::Box] {
             let group: Vec<usize> = todo.iter().copied().filter(|&fi| natural_kind(&mesh.faces[fi]) == kind).collect();
@@ -611,7 +648,9 @@ fn transform_faces(mesh: &mut PolyMesh, faces: &[usize], set: u8, tile: [f64; 2]
         }
         for uv in uv_slot(&mut mesh.faces[fi], set).iter_mut() {
             let (u, v) = (uv[0] as f64 * tile[0], uv[1] as f64 * tile[1]);
-            let (ru, rv) = (u * c - v * s, u * s + v * c);
+            // Same matrix as KHR_texture_transform (`R = [[cos, sin], [-sin, cos]]`), so
+            // `uv_transform(...)` and `mat(tile=, offset=, rotate=)` give the same picture.
+            let (ru, rv) = (u * c + v * s, v * c - u * s);
             *uv = [(ru + offset[0]) as f32, (rv + offset[1]) as f32];
         }
         n += 1;

@@ -216,10 +216,12 @@ fn help_version_and_usage_errors() {
     assert_eq!(out.status.code(), Some(1));
     assert!(text(&out.stderr).contains("script error"));
 
-    let out = run(&["bake", &script, "--part", "cube", "--base", "0.5", "--uv-set", "1", "--images-dir", &dir]);
-    assert_eq!(out.status.code(), Some(1));
-    assert!(text(&out.stderr).contains("set 1"), "{}", text(&out.stderr));
     assert!(!tmp.join("tex").exists(), "failed runs must not write output");
+
+    // A part without a second UV set gets a lightmap unwrap when baking into set 1.
+    let out = run(&["bake", &script, "--part", "cube", "--size", "64", "--base", "0.5", "--uv-set", "1", "--images-dir", &dir]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(tmp.join("tex").join("cube_basecolor.png").exists());
 }
 
 #[test]

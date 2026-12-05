@@ -44,6 +44,8 @@ pub fn decode(bytes: &[u8]) -> Result<RgbaImage, String> {
 }
 
 /// Encode 8-bit RGBA as PNG (Sub filter + fixed-Huffman deflate, shared with the renderer).
+/// The file is RGBA (color type 6) when any pixel is translucent and RGB (color type 2) when
+/// the image is fully opaque; both decode back to the same RGBA pixels.
 /// Returns an empty Vec when `w` or `h` is 0; missing pixel bytes are treated as zero.
 pub fn encode_png_rgba(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
     if w == 0 || h == 0 {
@@ -51,6 +53,12 @@ pub fn encode_png_rgba(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
     }
     let need = (w as usize).saturating_mul(h as usize).saturating_mul(4);
     if rgba.len() >= need {
+        // Fully opaque images (every baked map) are written as 8-bit RGB: the alpha byte
+        // costs a whole literal per pixel in the fixed-Huffman stream and decodes to 255 anyway.
+        if rgba[..need].chunks_exact(4).all(|p| p[3] == 255) {
+            let rgb: Vec<u8> = rgba[..need].chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+            return encode_png_bpp(w, h, &rgb, 3, 2);
+        }
         encode_png_bpp(w, h, rgba, 4, 6)
     } else {
         let mut padded = rgba.to_vec();

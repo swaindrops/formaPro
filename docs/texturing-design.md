@@ -164,7 +164,8 @@ Operators, all accepting `faces=<selector>` and `set=0|1`:
   every `uv_*` op refills lost faces before running. Export/render read `uv_ready_mesh()`.
 - Natural UVs (export/render only, never recorded): textured faces still without UVs get a
   projection by face tag: `side|bore|profile|loft|thread` tube about the patch's dominant axis
-  (square texels), `surface` sphere, `tube|sweep` follow-quads, anything else box (1 per unit).
+  (square texels), `surface` sphere, `tube|sweep` follow-quads, anything else box (one repeat across the part's largest
+  bounding-box dimension).
 
 ## Phase 3: textured preview (`render.rs`) (implemented)
 
@@ -223,8 +224,8 @@ Deviations from the spec above, found by reading the code. None changes the Hard
   roughness to 1, `emissive_map` sets emissive to `(1,1,1)`, each only if not set explicitly.
 - Image paths resolve against the current working directory (not the script's directory) and the
   CLI filesystem guard (`--no-fs`) blocks them.
-- `uv_transform` operates only on existing UVs. It errors with "project first" when no selected face
-  has UVs in the set, and natural UVs do not count because they are not stored.
+- `uv_transform` on a textured part that was never projected first materializes its natural UVs,
+  then transforms them. On an untextured part with no UVs it errors with "project first".
 - `unwrap(...)` with any of `set`, `seams`, `res`, `pad`, `texels` takes a separate path; plain
   `unwrap()` output and its report line are unchanged.
 - `atlas()` is a statement (not a pipe op) and has two extra keywords: `angle=66` and `reuse=true`.
@@ -235,13 +236,12 @@ Deviations from the spec above, found by reading the code. None changes the Hard
 - Chosen by face tag, as the Phase 2 notes say. The spec's phrase "1 per unit" for the box fallback is
   not what the code does: the box scale is the part's largest bounding-box dimension, so the default
   is unit independent. Tube patches use `scale = 2 pi r` (square texels) and are centered on the patch.
-  The text in `forma spec --topic texture` and the old note in `docs/reference/language-and-formats.md`
-  still said "1 repeat per unit"; the reference page is corrected with this change.
+  `forma spec --topic texture` and `docs/reference/language-and-formats.md` say the same.
 - Natural UVs fill every UV set that a textured material reads (set 1 too, when `uv=1`).
 
 ### Export
 
-- OBJ writes `vt` for UV set 0 only. The MTL carries `Kd`, `Ke`, `Pr`, `Pm`, `map_Kd`, `map_Pr` and
+- OBJ writes one `vt` channel: set 0, or set 1 for faces whose material samples only set 1. The MTL carries `Kd`, `Ke`, `Pr`, `Pm`, `map_Kd`, `map_Pr` and
   `map_Pm` (with `-imfchan g|b`), `map_Bump -bm` plus `norm`, `map_Ka -imfchan r`, `map_Ke`.
   Tile and offset become `-s` and `-o` (v offset adjusted for the flip); `clamp` becomes
   `-clamp on`. Rotation and mirror wrap are not representable and are dropped.
@@ -249,12 +249,55 @@ Deviations from the spec above, found by reading the code. None changes the Hard
 
 ### forma-tex
 
-- The baker computes its own tangents (angle weighted, per vertex/normal/UV group) and does not use
-  `forma-core/src/tangent.rs`. They should be unified so the baked normal map and the exported
-  `TANGENT` agree exactly.
+- The baker uses `forma_core::tangent::mesh_corner_tangents`, the same frames the GLB `TANGENT`
+  export uses, so baked normal maps and exported tangents agree. Baking into UV set 1 on a part
+  without it creates set 1 with `lightmap_unwrap` first.
 - Procedurals are evaluated in model coordinates, not part-local coordinates. A part moved away from
   the origin gets a different slice of the pattern, and `wave(type=rings)` centers on the axis
   through the origin.
 - `--out` writes a GLB with maps assigned to every material of the part; baked channels set their
   factors to 1. No MCP server (it would need a JSON dependency).
-- Output PNGs are lightly compressed.
+- Output PNGs are lightly compressed (opaque maps are written as RGB; see Known limitations).
+
+## Known limitations
+
+Found or confirmed during the review pass; none is a spec violation.
+
+- **Tangents ignore the normal map's texture transform.** `TANGENT` (and the baker's frame) is
+  built from the stored UVs. A `rotate=` or a negative `tile=` on a material with `normal=`
+  turns the sampled normal map but not the tangent frame, so lighting from that map is rotated
+  or mirrored relative to the surface. Use `uv_transform(...)` instead (it rewrites the UVs the
+  tangents are built from) when a normal map needs rotating or mirroring. Plain positive
+  `tile=` and `offset=` are unaffected.
+- **OBJ + MTL carries less than GLB.** MTL has no rotation option, so `rotate=` is dropped
+  (`-o`/`-s` are exact only when rotation is 0); mirror wrap is written as repeat; there is
+  one UV channel, which carries set 0 unless a face's material samples only set 1 (a material
+  that mixes both sets gets set 0 for every map).
+- **Recorded projections replay in the part's current world frame.** `uv_*` ops are recorded
+  with world-space parameters. `move`/`rot`/`scale` keep the UVs of existing faces, but faces
+  rebuilt by a later boolean or bevel are re-projected at the part's new position, so they can
+  be offset or turned against the faces that kept their UVs. Project after placing the part,
+  or repeat the `uv_*` op after the last geometry edit. `fit=true` likewise uses the bounding
+  box at replay time.
+- **Recipe scoping across booleans.** Face lineage ids are unique per mesh only. The pipeline
+  renumbers the tool before `add`/`cut`/`intersect` when a recipe is present and narrows `All`
+  projections to their own operand on `add`, so `faces=<selector>` recipes no longer leak onto
+  the other operand. Still open: `Tag` filters match by tag name on both operands; a `cut`
+  keeps giving the part's unscoped (`All`) projection to the hole faces (intended); coplanar
+  faces merged by a union take one operand's lineage; kernel calls outside the pipeline
+  (`boolean_op` directly) do not renumber.
+- **`uv_transform` on natural UVs.** The op materializes natural UVs for textured faces. After
+  a later boolean, rebuilt faces get natural UVs computed from the rebuilt patch (then the
+  recorded transform); tube patches can differ slightly from the original patch layout.
+- **UV layout view of off-origin parts.** Natural box UVs are measured from the world origin,
+  so a textured part far from the origin shows its charts far from the unit square and the
+  `uv` view zooms out to fit them.
+- **Preview** shows base color and emissive maps only (no normal, metallic-roughness or
+  occlusion shading) and does not decode progressive JPEG (gray checker stand-in).
+- **forma-tex procedurals are evaluated in world coordinates** of the evaluated script, so
+  moving or rotating a part changes where the pattern falls on it. Bake before placing the
+  part, or keep the part at its bake position. A `space=local` option is not implemented.
+- **forma-tex PNG size.** The shared encoder uses the Sub filter and fixed-Huffman deflate.
+  Opaque maps are written as RGB, but noisy maps still compress poorly (roughly 1 to 2 bytes
+  per texel); re-compress with an external optimizer if size matters.
+

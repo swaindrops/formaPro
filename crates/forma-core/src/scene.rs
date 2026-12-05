@@ -493,8 +493,33 @@ impl Scene {
             }
             return crate::render::render_uv_layout_png_bytes(&meshes, size, set).map_err(SceneError::OpFailed);
         }
-        let mesh = self.merged_scene_mesh()?;
+        let mesh = self.merged_scene_mesh_uv_ready()?;
         crate::render::render_view_png_bytes_with_unit(&mesh, size, view, self.unit).map_err(SceneError::OpFailed)
+    }
+
+    /// [`Self::merged_scene_mesh`] for the preview: every part and instance prototype gets its
+    /// export UVs (recipe re-apply, natural UVs) before it is placed and merged, so the scene
+    /// preview shows the same mapping as a scene export. Projecting after the merge would use
+    /// the whole scene's bounding box and the instances' world positions instead. Parts that
+    /// need no UV fill are merged as stored, so untextured scenes render exactly as before.
+    fn merged_scene_mesh_uv_ready(&self) -> Result<PolyMesh, SceneError> {
+        if self.parts.is_empty() && self.instances.is_empty() {
+            return Err(SceneError::EmptyScene);
+        }
+        let mut out: Option<PolyMesh> = None;
+        let mut push = |m: PolyMesh| match &mut out {
+            None => out = Some(m),
+            Some(acc) => acc.append_mesh(&m),
+        };
+        for p in self.parts.values() {
+            push(crate::uv_project::uv_ready_mesh(&p.mesh).into_owned());
+        }
+        for inst_list in self.instances.values() {
+            for inst in inst_list {
+                push(inst.trs.transform_mesh(&crate::uv_project::uv_ready_mesh(&inst.mesh)));
+            }
+        }
+        out.ok_or(SceneError::EmptyScene)
     }
 
     pub fn export_blueprint_svg(&self, path: &Path, part_opt: Option<&str>) -> Result<(), SceneError> {

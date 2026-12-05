@@ -443,9 +443,15 @@ fn baked_glb_round_trips_slots_and_image_bytes() {
 #[test]
 fn second_uv_set_bakes_and_exports_with_tex_coord_1() {
     let mut cube = make_box(1.0, 1.0, 1.0, 0);
-    // Set 1 is never created automatically.
-    let err = ensure_uvs(&mut cube, 1, 2, 32).expect_err("no set 1");
-    assert!(err.contains("set 1"), "{err}");
+    // A missing set 1 is created with the kernel's lightmap unwrap; set 0 is left alone.
+    let mut auto = cube.clone();
+    assert!(ensure_uvs(&mut auto, 1, 2, 64).expect("lightmap unwrap"));
+    assert!(auto.faces.iter().all(|f| f.uvs1.len() == f.verts.len() && f.uvs.is_empty()));
+    assert!(auto.faces.iter().flat_map(|f| &f.uvs1).all(|uv| (0.0..=1.0).contains(&uv[0]) && (0.0..=1.0).contains(&uv[1])));
+    let auto_job = BakeJob { uv_set: 1, width: 64, height: 64, margin: 2, object_normal: true, ..BakeJob::default() };
+    let auto_out = bake(&auto, &auto_job).expect("bake into the new set 1");
+    assert_eq!(auto_out.raster.overlap_texels, 0, "lightmap charts do not overlap");
+    assert!(auto_out.raster.covered > 1000);
     ensure_uvs(&mut cube, 0, 2, 32).expect("uvs");
     // Use the unwrap as the lightmap set and give set 0 a different, overlapping layout.
     for f in &mut cube.faces {
@@ -488,8 +494,7 @@ fn pipeline_reports_clear_errors() {
     assert!(bake(&cube, &BakeJob { base_color: base(), uv_set: 2, ..BakeJob::default() }).is_err());
     let mut copy = cube.clone();
     assert!(ensure_uvs(&mut copy, 2, 4, 64).is_err());
-    let err = ensure_uvs(&mut copy, 1, 4, 64).expect_err("set 1");
-    assert!(err.contains("set 1"), "{err}");
+    assert!(ensure_uvs(&mut PolyMesh::new(), 1, 4, 64).is_err());
     assert!(ensure_uvs(&mut PolyMesh::new(), 0, 4, 64).is_err());
     // Empty high mesh.
     let mut lo = cube;

@@ -427,3 +427,155 @@ fn uvs1_and_recipe_survive_mesh_maintenance() {
     assert!(merged.faces[..n_self].iter().all(|f| a.matches(f) && !b.matches(f)));
     assert!(merged.faces[n_self..].iter().all(|f| b.matches(f) && !a.matches(f)));
 }
+
+/// External image URIs may only name files below the GLB's own directory.
+#[test]
+fn glb_external_uri_cannot_leave_the_source_directory() {
+    let a = image("tex.png", 8);
+    let mut m = uv_box();
+    m.assign_material(Material { base_color_tex: Some(TextureRef::new(a.clone())), ..Default::default() }, None);
+    let glb = write_glb_bytes(&m, true).expect("glb");
+
+    let root = std::env::temp_dir().join(format!("forma_tex_uri_guard_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = root.join("model");
+    std::fs::create_dir_all(dir.join("maps")).expect("mkdir");
+    std::fs::write(root.join("secret.png"), &*a.bytes).expect("png");
+    std::fs::write(dir.join("maps").join("ok.png"), &*a.bytes).expect("png");
+    let secret_abs = root.join("secret.png").to_string_lossy().into_owned();
+
+    let load = |uri: &str| -> bool {
+        let bytes = with_image_entry(&glb, serde_json::json!({ "uri": uri }));
+        let path = dir.join("m.glb");
+        std::fs::write(&path, &bytes).expect("glb");
+        let mesh = import_mesh(&path).expect("geometry always loads");
+        assert!(!mesh.faces.is_empty());
+        mesh.materials[0].base_color_tex.is_some()
+    };
+    assert!(load("maps/ok.png"), "plain relative path below the model");
+    assert!(load("./maps/ok.png"));
+    for uri in [
+        "../secret.png",
+        "maps/../../secret.png",
+        "%2e%2e/secret.png",
+        "%2E%2E%2Fsecret.png",
+        "maps/%2e%2e/%2e%2e/secret.png",
+        "..%5Csecret.png",
+        "..\\secret.png",
+        secret_abs.as_str(),
+        &format!("file://{secret_abs}"),
+        &format!("file:{secret_abs}"),
+        "C:\\secret.png",
+        "C:/secret.png",
+        "//host/share/secret.png",
+        "http://example.invalid/secret.png",
+        "maps/ok.png%00.txt",
+        "maps",
+        "",
+    ] {
+        assert!(!load(uri), "URI {uri:?} must not resolve");
+    }
+
+    #[cfg(unix)]
+    {
+        // Symlinks that point outside the model directory are refused, both as the file
+        // itself and as a directory on the way to it.
+        std::os::unix::fs::symlink(root.join("secret.png"), dir.join("link.png")).expect("symlink");
+        std::os::unix::fs::symlink(&root, dir.join("up")).expect("symlink dir");
+        assert!(!load("link.png"), "file symlink escaping the directory");
+        assert!(!load("up/secret.png"), "directory symlink escaping the directory");
+        // A symlink that stays inside is fine.
+        std::os::unix::fs::symlink(dir.join("maps").join("ok.png"), dir.join("inside.png")).expect("symlink");
+        assert!(load("inside.png"));
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A GLB opened by bare file name (`load("model.glb")` from the working directory) has an
+/// empty parent path (`Path::new("m.glb").parent() == Some("")`); textures beside it must
+/// still resolve. Cargo runs integration tests from the package root, so a fixture path
+/// relative to it stands in for "a file below the working directory".
+#[test]
+fn glb_external_uri_resolves_against_an_empty_base_dir() {
+    let jpg = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/jpeg/gray_16x16.jpg")).expect("fixture");
+    let a = image("tex.png", 8);
+    let mut m = uv_box();
+    m.assign_material(Material { base_color_tex: Some(TextureRef::new(a)), ..Default::default() }, None);
+    let glb = with_image_entry(
+        &write_glb_bytes(&m, true).expect("glb"),
+        serde_json::json!({ "uri": "tests/fixtures/jpeg/gray_16x16.jpg" }),
+    );
+    assert_eq!(std::path::Path::new("m.glb").parent(), Some(std::path::Path::new("")));
+    for base in ["", "."] {
+        let got = forma_core::import::read_glb_bytes_with_base(&glb, None, Some(std::path::Path::new(base))).expect("import");
+        let tex = got.materials[0].base_color_tex.as_ref().unwrap_or_else(|| panic!("base dir {base:?} must resolve"));
+        assert_eq!(tex.image.hash, forma_core::image::fnv1a64(&jpg));
+    }
+}
+
+/// OBJ has one UV channel. A material whose maps all sample UV set 1 (a lightmap-style bake)
+/// must get that set as `vt`, not set 0 or a box projection.
+#[test]
+fn obj_writes_the_uv_set_the_material_samples() {
+    let mut m = uv_box();
+    for f in &mut m.faces {
+        f.uvs1 = vec![[0.125, 0.25]; f.verts.len()];
+    }
+    let mut t = TextureRef::new(image("bake.png", 8));
+    t.tex_coord = 1;
+    m.assign_material(Material { base_color_tex: Some(t), ..Default::default() }, None);
+    let vts = |mesh: &PolyMesh| -> Vec<String> {
+        let obj = String::from_utf8(write_obj_bytes(mesh).expect("obj")).expect("utf8");
+        obj.lines().filter(|l| l.starts_with("vt ")).map(str::to_owned).collect()
+    };
+    let got = vts(&m);
+    assert_eq!(got.len(), 24);
+    assert!(got.iter().all(|l| l == "vt 0.125000 0.750000"), "{got:?}");
+
+    // Only set 1 present at all: still set 1, never a box projection.
+    for f in &mut m.faces {
+        f.uvs.clear();
+    }
+    assert!(vts(&m).iter().all(|l| l == "vt 0.125000 0.750000"));
+
+    // A material that samples set 0 (or both) keeps set 0.
+    let mut both = uv_box();
+    for f in &mut both.faces {
+        f.uvs1 = vec![[0.125, 0.25]; f.verts.len()];
+    }
+    let mut ao = TextureRef::new(image("ao.png", 8));
+    ao.tex_coord = 1;
+    both.assign_material(
+        Material { base_color_tex: Some(TextureRef::new(image("a.png", 8))), occlusion_tex: Some(ao), ..Default::default() },
+        None,
+    );
+    assert!(vts(&both).iter().all(|l| l != "vt 0.125000 0.750000"));
+}
+
+/// Non-finite material numbers must never reach the glTF JSON (they would serialize as `null`).
+#[test]
+fn glb_never_writes_non_finite_texture_numbers() {
+    let mut t = TextureRef::new(image("a.png", 8));
+    t.transform = Some(TexTransform { offset: [f32::INFINITY, 0.5], rotation: f32::NAN, scale: [f32::NEG_INFINITY, 2.0] });
+    let mut m = uv_box();
+    m.assign_material(
+        Material {
+            base_color_tex: Some(t.clone()),
+            normal_tex: Some(t.clone()),
+            normal_scale: f32::INFINITY,
+            occlusion_tex: Some(t),
+            occlusion_strength: f32::NAN,
+            ..Default::default()
+        },
+        None,
+    );
+    let g = parse_glb(&write_glb_bytes(&m, true).expect("glb"));
+    let mat = &g.json["materials"][0];
+    assert!(!mat.to_string().contains("null"), "{mat}");
+    assert_eq!(mat["normalTexture"]["scale"], 1.0);
+    assert_eq!(mat["occlusionTexture"]["strength"], 1.0);
+    let x = &mat["normalTexture"]["extensions"]["KHR_texture_transform"];
+    assert_eq!(x["offset"], serde_json::json!([0.0, 0.5]));
+    assert_eq!(x["rotation"], 0.0);
+    assert_eq!(x["scale"], serde_json::json!([1.0, 2.0]));
+}

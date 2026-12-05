@@ -17,7 +17,7 @@ cargo build --release -p forma-tex
 forma-tex bake <script.forma|-> --part <name> [options]
 
   --part <name>             Part to bake (required)
-  --uv-set 0|1              UV set to bake into (default 0; set 1 must already exist)
+  --uv-set 0|1              UV set to bake into (default 0; a missing set is unwrapped)
   --size <n> | <w>x<h>      Texture size in texels (default 1024, max 16384)
   --margin <px>             Island margin (default 8)
   --base "<expr>"           Procedural base color (sRGB)
@@ -41,8 +41,8 @@ At least one of `--out` and `--images-dir` is required. The script is evaluated 
 
 If the part has no UVs in set 0, it is unwrapped first with the kernel's LSCM `unwrap`
 (45 degree charts, chart spacing derived from `--margin`). Call `unwrap(...)` in the script
-to control the layout yourself. Set 1 is never created automatically: `--uv-set 1` needs a
-part that already has a second UV set.
+to control the layout yourself. With `--uv-set 1`, a part without a second UV set gets the
+kernel's non-overlapping `lightmap` unwrap (set 0 is left alone).
 
 ### GLB output
 
@@ -172,10 +172,8 @@ Lower-level pieces are public too: `raster::rasterize` (G-buffer), `dilate::dila
 - Texel-center sampling: charts thinner than a texel can be missed; the margin covers gaps
   at chart borders.
 - Colors are blended in sRGB space (ramps and box projection), not linear.
-- Tangents are computed in this crate (angle-weighted, per vertex/normal/UV group). They
-  should be switched to forma-core's `tangent.rs` when it lands so the exported `TANGENT`
-  attribute matches the baked normal map exactly. Until then a viewer derives its own
-  tangents, which can differ slightly at UV seams.
+- Tangent frames come from forma-core's `tangent.rs`, the same frames the GLB exporter writes
+  as `TANGENT`, so the baked normal map and the exported tangents agree exactly.
 - AO with `scene=1` uses every other part and instance as an occluder, including a
   high-resolution copy that sits on top of the part. Keep such helpers out of the scene or
   leave `scene` off.
