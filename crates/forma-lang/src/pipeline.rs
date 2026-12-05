@@ -2775,7 +2775,9 @@ impl Parser<'_> {
         if let Some(label) = seam_label {
             note.push_str(&format!(" seams={label}({n_seams})"));
             if n_seams == 0 {
-                self.scene.push_warning(format!("unwrap: seams={label} matched no edges"));
+                self.scene.push_warning(format!(
+                    "unwrap: seams={label} matched no edges (try seams=sharp:<deg> with a lower angle, seams=boundary, or another edge selector)"
+                ));
             }
         }
         self.scene.push_note(note);
@@ -2955,6 +2957,11 @@ fn apply_uv_pipe_op(
     };
     if idx.is_empty() {
         return Err(format!("{ctx}: faces= matched no faces"));
+    }
+    // A textured part that was never projected only gets its natural UVs at export time;
+    // materialize them so tile/offset/rotate has something to rewrite (no-op when untextured).
+    if matches!(op, UvOp::Transform { .. }) {
+        forma_core::natural_uv_fill(&mut mesh);
     }
     let n = forma_core::apply_uv_op_on(&mut mesh, op, &idx).map_err(|e| format!("{ctx}: {e}"))?;
     if n == 0 {

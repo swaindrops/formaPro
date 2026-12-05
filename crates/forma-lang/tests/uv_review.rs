@@ -66,3 +66,43 @@ fn union_keeps_both_recipes_scoped_to_their_operand() {
     }
     assert!(ready.faces.iter().any(|f| !f.uvs.is_empty()));
 }
+
+fn temp_png(tag: &str) -> (std::path::PathBuf, String) {
+    let dir = std::env::temp_dir().join(format!("forma_uv_review_{tag}_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let img = dir.join("a.png");
+    std::fs::write(&img, forma_core::decode::encode_png_rgba(2, 2, &[255u8; 16])).expect("png");
+    let quoted = format!("{:?}", img.to_string_lossy());
+    (dir, quoted)
+}
+
+/// `uv_transform` on a textured part that was never projected works on its natural UVs, and
+/// faces rebuilt by a later boolean end up transformed the same way.
+#[test]
+fn uv_transform_works_on_natural_uvs_and_survives_a_boolean() {
+    let (dir, img) = temp_png("xf");
+    let plain = run(&format!("p = box(2,2,2) | mat(\"m\", base={img}) | cut(cyl(0.3,3))"));
+    let tiled = run(&format!("p = box(2,2,2) | mat(\"m\", base={img}) | uv_transform(tile=2, offset=(0.25,0)) | cut(cyl(0.3,3))"));
+    let direct = run(&format!("p = box(2,2,2) | mat(\"m\", base={img}) | uv_transform(tile=2, offset=(0.25,0))"));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let d = direct.get_part("p").expect("p");
+    assert!(d.faces.iter().all(|f| f.uvs.len() == f.verts.len()), "natural UVs were materialized and transformed");
+
+    let a = uv_ready_mesh(plain.get_part("p").expect("p")).into_owned();
+    let b = uv_ready_mesh(tiled.get_part("p").expect("p")).into_owned();
+    assert_eq!(a.faces.len(), b.faces.len());
+    for (fi, (fa, fb)) in a.faces.iter().zip(&b.faces).enumerate() {
+        assert_eq!(fa.uvs.len(), fa.verts.len());
+        assert_eq!(fb.uvs.len(), fb.verts.len(), "face {fi} has UVs");
+        for (ua, ub) in fa.uvs.iter().zip(&fb.uvs) {
+            let want = [ua[0] * 2.0 + 0.25, ua[1] * 2.0];
+            assert!((ub[0] - want[0]).abs() < 1e-4 && (ub[1] - want[1]).abs() < 1e-4, "face {fi} tags {:?}: {ub:?} vs {want:?}", fa.tags);
+        }
+    }
+
+    // Untextured parts have no natural UVs: still an error.
+    let mut s = Scene::new();
+    let err = eval_script(&mut s, Dialect::Pipe, "p = box(1,1,1) | uv_transform(tile=2)").expect_err("untextured");
+    assert!(err.contains("no selected face has UVs"), "{err}");
+}
