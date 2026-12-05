@@ -182,6 +182,9 @@ impl Default for Scene {
     }
 }
 
+/// Named parts plus import notes (`load_scene()` sources).
+pub type NamedPartsWithNotes = (Vec<(String, PolyMesh)>, Vec<String>);
+
 impl Scene {
     pub fn new() -> Self {
         Self {
@@ -308,6 +311,9 @@ impl Scene {
     /// Load a mesh from attached in-memory assets or (if `allow_fs_import`) from disk,
     /// with an optional explicit `yup` override for `.glb` imports.
     pub fn load_asset_mesh_with_opts(&self, path_or_key: &str, yup: Option<bool>) -> Result<PolyMesh, String> {
+        if self.is_usd_source(path_or_key) {
+            return self.load_asset_mesh_noted(path_or_key, yup).map(|(m, _)| m);
+        }
         let ext = Path::new(path_or_key).extension().and_then(|s| s.to_str());
         let mut mesh = if let Some(bytes) = self.assets.get(path_or_key) {
             crate::import::import_mesh_bytes_with_opts(bytes, ext.unwrap_or("glb"), yup)?
@@ -324,6 +330,68 @@ impl Scene {
             mesh.scale(Vec3::new(s, s, s));
         }
         Ok(mesh)
+    }
+
+    /// True when `path_or_key` names a USD file: by extension, or (for an attached asset key
+    /// without a mesh extension) by content.
+    fn is_usd_source(&self, path_or_key: &str) -> bool {
+        let ext = Path::new(path_or_key).extension().and_then(|s| s.to_str());
+        match ext {
+            Some(e) if crate::usd::is_usd_ext(e) => true,
+            Some(e) if matches!(e.to_ascii_lowercase().as_str(), "glb" | "obj" | "stl") => false,
+            _ => self.assets.get(path_or_key).is_some_and(|b| crate::usd::sniff(b).is_some()),
+        }
+    }
+
+    /// Read a USD file (attached asset or guarded path) as named parts in the scene unit,
+    /// plus the import report lines. External `.usda` textures resolve below the file's
+    /// directory (never for in-memory assets; use `.usdz` there).
+    pub fn load_usd_parts(
+        &self,
+        path_or_key: &str,
+        yup: Option<bool>,
+    ) -> Result<NamedPartsWithNotes, String> {
+        let opts = crate::usd::ReadOptions { meters_per_unit: self.unit.meters_per_unit(), yup_override: yup };
+        let (parts, report) = if let Some(bytes) = self.assets.get(path_or_key) {
+            crate::usd::read_usd_bytes_with(bytes, None, &opts)?
+        } else {
+            use std::io::Read;
+            let path = self.resolve_import_path(path_or_key)?;
+            let file = std::fs::File::open(&path).map_err(|e| format!("read {path_or_key}: {e}"))?;
+            let mut bytes = Vec::new();
+            file.take(crate::usd::MAX_USD_IMPORT_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| format!("read {path_or_key}: {e}"))?;
+            crate::usd::read_usd_bytes_with(&bytes, path.parent(), &opts)?
+        };
+        Ok((parts.into_iter().map(|p| (p.name, p.mesh)).collect(), report.skipped))
+    }
+
+    /// `load()` with import notes: USD files merge every Mesh into one mesh (like multi-node
+    /// GLB) and return the import report; other formats return no notes.
+    pub fn load_asset_mesh_noted(&self, path_or_key: &str, yup: Option<bool>) -> Result<(PolyMesh, Vec<String>), String> {
+        if self.is_usd_source(path_or_key) {
+            let (parts, notes) = self.load_usd_parts(path_or_key, yup)?;
+            let mut it = parts.into_iter();
+            let (_, mut mesh) = it.next().ok_or("USD file contains no importable Mesh prims")?;
+            for (_, m) in it {
+                mesh.append_mesh(&m);
+            }
+            return Ok((mesh, notes));
+        }
+        self.load_asset_mesh_with_opts(path_or_key, yup).map(|m| (m, Vec::new()))
+    }
+
+    /// `load_scene()` / `load_solid()` sources: GLB nodes or USD Mesh prims as named parts.
+    pub fn load_scene_parts_noted(
+        &self,
+        path_or_key: &str,
+        yup: Option<bool>,
+    ) -> Result<NamedPartsWithNotes, String> {
+        if self.is_usd_source(path_or_key) {
+            return self.load_usd_parts(path_or_key, yup);
+        }
+        self.load_glb_parts(path_or_key, yup).map(|p| (p, Vec::new()))
     }
 
     fn resolve_import_path(&self, path_or_key: &str) -> Result<std::path::PathBuf, String> {

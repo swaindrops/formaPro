@@ -159,3 +159,19 @@ Same as `docs/texturing-design.md`: no new crates, no panics (all readers must s
 fuzz by truncation and random byte flips), deterministic output (byte-identical across runs), existing tests and
 the untextured identity test stay green, base spec text unchanged, report binary size. Reader caps: refuse
 allocations larger than the input could justify (e.g. compressed arrays claiming billions of elements).
+
+## Import decisions (part 3, as built)
+
+- API: `usd::read_usd_bytes(bytes, base_dir)` / `read_usd_bytes_with(.., &ReadOptions { meters_per_unit, yup_override })`
+  return `(Vec<UsdImportPart { name, prim_path, mesh }>, UsdImportReport { skipped })`; meshes are baked into world
+  space (non-TRS matrices survive). The `.usdc` path goes through `read_usdc_stub` until the crate codec lands.
+- Units: coordinates are scaled by `metersPerUnit / target`; `read_usd_bytes` targets metres (like glTF import),
+  `load()` targets the scene unit directly. Unauthored `metersPerUnit` uses the USD fallback 0.01 and is reported.
+- Multi-mesh files: `load()` merges every Mesh into one part (as multi-node GLB `load()` does, materials remapped);
+  `load_scene()` / `load_solid()` take one part per Mesh. Part names: the Mesh prim name, or its parent's name when
+  the prim is called `mesh` (Forma's own layout), sanitized and de-duplicated.
+- Texture paths: `.usda` assets must be plain relative paths below the file's directory (no `..`, no absolute
+  paths, symlinks must stay inside, same guard as GLB external images); `.usdz` assets resolve inside the package
+  relative to the root layer and may not climb above the package root; package-relative `a.usdz[b]` paths are skipped.
+- Reader notes (skipped variant sets, time samples, splines, references, ...) and mapping notes are concatenated in
+  the report; the language surfaces each as a `query: usd import: ...` observation line.

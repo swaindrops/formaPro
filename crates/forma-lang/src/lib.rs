@@ -114,9 +114,9 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "decimate" | "lod" => Some("decimate(ratio=0.5, faces=)"),
         "remesh" => Some("remesh(voxel_size=0.0)"),
         "bisect" => Some("bisect(normal=(0,0,1), offset=0.0, clear_inner=false)"),
-        "load_scene" => Some("load_scene(\"path.glb\", yup=)"),
+        "load_scene" => Some("load_scene(\"path.glb|usd*\", yup=)"),
         "load_solid" => Some("load_solid(\"path.glb\", yup=)"),
-        "load" | "import" => Some("load(\"path.glb|obj|stl\", yup=)"),
+        "load" | "import" => Some("load(\"path.glb|obj|stl|usda|usdc|usd|usdz\", yup=)"),
         "group" => Some("group(\"parent/child\") or group(\"parent/child\", [\"a\", \"b\"])"),
         "inst" | "instance" => Some("inst(proto, at=[(x,y,z),...], rot=[(rx,ry,rz),...], scale=, group=, name=)"),
         _ => None,
@@ -167,6 +167,7 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - `inst(proto, at=[(x,y,z),...], rot=[(rx,ry,rz),...], scale=..., group=\"pavilion/grille\", name=\"bar\")` — spawn lightweight instances sharing 1 `Arc<PolyMesh>` prototype (O(1) RAM, 1-line observe summary, shared glTF mesh).\n\
              - Automatic O(V) GLB deduplication also collapses identical/translated/rotated/scaled parts into 1 shared glTF mesh automatically.\n\
              - Pass `scene: true` to MCP `export` (or `--scene` in `forma eval` / `forma render` / `forma draw`) to export ALL named parts & instances together (`.glb`/`.blend` hierarchy, `.obj` `o <name>` groups, multi-`<object>` `.3mf`, multi-solid `.step`, combined `.stl`, `.usda`/`.usdz` Xform per part, and full-scene `.png`/`.svg` previews). Without `--scene`, only the last-modified part exports.\n\
+             - `load(\"m.usdz|usda|usd\")` merges every USD Mesh into one part (xformOps, upAxis/metersPerUnit, GeomSubset materials, PreviewSurface textures); `load_scene(\"m.usdz\")` keeps one part per Mesh; skipped USD content is listed as `query: usd import:` notes.\n\
              - Prefix temporary/helper meshes with `_` (e.g. `_bar = ...`) so they stay local and do not appear in `scene.parts` or `scene: true` exports; remove an existing named part or instance set with `del(\"name\")`."
         ),
         "texture" | "textures" => Ok(
@@ -338,6 +339,6 @@ mod tests {
         assert!(e_bisect.contains("(usage: bisect(normal=(0,0,1), offset=0.0, clear_inner=false))"), "{e_bisect}");
 
         let e_load = eval_script(&mut s, Dialect::Pipe, "a = load()").unwrap_err();
-        assert!(e_load.contains("(usage: load(\"path.glb|obj|stl\", yup=))"), "{e_load}");
+        assert!(e_load.contains("(usage: load(\"path.glb|obj|stl|usda|usdc|usd|usdz\", yup=))"), "{e_load}");
     }
 }

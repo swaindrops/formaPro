@@ -2082,11 +2082,14 @@ impl<'a> Parser<'a> {
             }
             "load_scene" | "load_solid" => {
                 let path = kw.get("path").or_else(|| pos.first())
-                    .ok_or_else(|| format!("{ctx}: missing GLB path or asset"))?.as_str(&ctx)?;
+                    .ok_or_else(|| format!("{ctx}: missing GLB/USD path or asset"))?.as_str(&ctx)?;
                 let yup = kw.get("yup").or_else(|| pos.get(1))
                     .map(|value| value.as_bool(&ctx)).transpose()?;
-                let parts = self.scene.load_glb_parts(path, yup)
+                let (parts, notes) = self.scene.load_scene_parts_noted(path, yup)
                     .map_err(|e| format!("{ctx}: {e}"))?;
+                for note in notes {
+                    self.scene.push_note(format!("usd import: {note}"));
+                }
                 if name == "load_solid" {
                     forma_core::import::union_glb_parts(parts).map_err(|e| format!("{ctx}: {e}"))?
                 } else {
@@ -2113,9 +2116,14 @@ impl<'a> Parser<'a> {
                     .or_else(|| pos.get(1))
                     .map(|v| v.as_bool(&ctx))
                     .transpose()?;
-                self.scene
-                    .load_asset_mesh_with_opts(path_or_key, yup)
-                    .map_err(|e| format!("{ctx}: {e}"))?
+                let (mesh, notes) = self
+                    .scene
+                    .load_asset_mesh_noted(path_or_key, yup)
+                    .map_err(|e| format!("{ctx}: {e}"))?;
+                for note in notes {
+                    self.scene.push_note(format!("usd import: {note}"));
+                }
+                mesh
             }
             _ => {
                 let mut known: Vec<&str> = CALL_NAMES.to_vec();
