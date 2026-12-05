@@ -5,12 +5,14 @@
 //! the output does not depend on the thread count.
 
 use crate::bvh::TriBvh;
-use crate::core_bridge::{encode_png, Image};
+use crate::core_bridge::{encode_png, sample_repeat, Image};
 use crate::detmath::{self, to_u8};
 use crate::dilate::dilate;
 use crate::procedural::Procedural;
 use crate::raster::{any_perpendicular, GBuffer, Texel};
 use forma_core::math::{Aabb, Vec3};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 /// 8-bit RGBA image, row-major from the top-left.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,33 +41,49 @@ impl RgbaMap {
 /// Flat tangent-space normal `(0.5, 0.5, 1)`.
 pub const FLAT_NORMAL: [u8; 4] = [128, 128, 255, 255];
 
-/// Run `f` over every texel, in parallel by rows. Results are in texel order.
+/// Run `f` over every texel on all available cores. Results are in texel order and do not
+/// depend on how the work is split.
 fn par_texels<T, F>(gb: &GBuffer, f: F) -> Vec<T>
 where
     T: Send + Default + Clone,
     F: Fn(usize, &Texel) -> T + Sync,
 {
+    const CHUNK: usize = 4096;
     let n = gb.texels.len();
     let mut out = vec![T::default(); n];
     let threads = std::thread::available_parallelism().map_or(1, |p| p.get()).clamp(1, 32);
-    let chunk = n.div_ceil(threads).max(1);
-    if threads == 1 || n < 4096 {
+    if threads == 1 || n <= CHUNK {
         for (i, (slot, texel)) in out.iter_mut().zip(&gb.texels).enumerate() {
             *slot = f(i, texel);
         }
         return out;
     }
-    let f = &f;
+    // Workers pull fixed-size chunks from a shared counter, so uneven charts stay balanced.
+    let jobs: Vec<Mutex<(&mut [T], &[Texel])>> = out
+        .chunks_mut(CHUNK)
+        .zip(gb.texels.chunks(CHUNK))
+        .map(Mutex::new)
+        .collect();
+    let next = AtomicUsize::new(0);
+    let (f, jobs_ref, next_ref) = (&f, &jobs, &next);
     std::thread::scope(|scope| {
-        for (ci, (slots, texels)) in out.chunks_mut(chunk).zip(gb.texels.chunks(chunk)).enumerate() {
-            scope.spawn(move || {
-                let base = ci * chunk;
-                for (j, (slot, texel)) in slots.iter_mut().zip(texels).enumerate() {
-                    *slot = f(base + j, texel);
+        for _ in 0..threads {
+            scope.spawn(move || loop {
+                let ci = next_ref.fetch_add(1, Ordering::Relaxed);
+                let Some(job) = jobs_ref.get(ci) else {
+                    break;
+                };
+                // Each chunk is taken by exactly one worker; a poisoned lock only means
+                // another worker panicked, and the data behind it is still ours to fill.
+                let mut guard = job.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let (slots, texels) = &mut *guard;
+                for (j, (slot, texel)) in slots.iter_mut().zip(texels.iter()).enumerate() {
+                    *slot = f(ci * CHUNK + j, texel);
                 }
             });
         }
     });
+    drop(jobs);
     out
 }
 
@@ -224,7 +242,7 @@ pub fn bake_box_projection(
     if !projection.scale.is_finite() || projection.scale <= 0.0 {
         return Err("box projection scale must be greater than 0".into());
     }
-    if image.width == 0 || image.height == 0 || image.data.len() != image.width as usize * image.height as usize * 4 {
+    if image.width == 0 || image.height == 0 || image.data.len() < image.width as usize * image.height as usize * 4 {
         return Err("box projection image is empty or malformed".into());
     }
     let pixels = par_texels(gb, |_, t| {
@@ -237,7 +255,7 @@ pub fn bake_box_projection(
         let mut c = [0.0f64; 3];
         for axis in 0..3 {
             if w[axis] > 0.0 {
-                let s = image.sample_bilinear(uvs[axis][0], uvs[axis][1]);
+                let s = sample_repeat(image, uvs[axis][0], uvs[axis][1]);
                 for (ch, acc) in c.iter_mut().enumerate() {
                     *acc += s[ch] * w[axis];
                 }

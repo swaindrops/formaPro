@@ -41,7 +41,7 @@ pub fn cos(x: f64) -> f64 {
 /// `x^k` for `x >= 0`, with `k` clamped to `0..=64` and quantized to 1/16 steps.
 /// Built from squarings and square roots only.
 pub fn pow_q16(x: f64, k: f64) -> f64 {
-    if !(x > 0.0) || !x.is_finite() {
+    if x.is_nan() || x <= 0.0 || x.is_infinite() {
         return 0.0;
     }
     let k = if k.is_finite() { k.clamp(0.0, 64.0) } else { 1.0 };

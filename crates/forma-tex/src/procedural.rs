@@ -444,10 +444,10 @@ fn sample_voronoi(v: &Voronoi, p: Vec3) -> Sample {
 fn sample_brick(b: &Brick, p: Vec3) -> Sample {
     let height = if b.height.is_finite() && b.height > 1e-6 { b.height } else { 0.5 };
     let depth = if b.depth.is_finite() && b.depth > 1e-6 { b.depth } else { 0.5 };
-    // Brick-length units. The quarter-brick phase keeps joints off axis-aligned faces that
-    // sit at round coordinates.
+    // Brick-length units. The quarter-cell phase on every axis keeps joints off axis-aligned
+    // faces that sit at round coordinates.
     let q = p * b.scale;
-    let (row, fz) = cell(q.z / height);
+    let (row, fz) = cell(q.z / height + 0.25);
     let shift = if row & 1 != 0 { b.offset } else { 0.0 };
     let (bx, fx) = cell(q.x + 0.25 + shift);
     let (by, fy) = cell((q.y + 0.25 * depth) / depth + shift);
@@ -592,5 +592,267 @@ impl Procedural {
     #[inline]
     pub fn value(&self, p: Vec3) -> f64 {
         self.sample(p).fac
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::detmath::to_u8;
+
+    fn fnv1a(bytes: &[u8]) -> u64 {
+        bytes.iter().fold(0xCBF2_9CE4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01B3))
+    }
+
+    /// 8-bit color and fac over a fixed 12x12x12 lattice of off-grid points.
+    fn render(p: &Procedural) -> Vec<u8> {
+        let mut out = Vec::new();
+        for iz in 0..12 {
+            for iy in 0..12 {
+                for ix in 0..12 {
+                    let q = Vec3::new(
+                        f64::from(ix) * 0.173 - 0.91,
+                        f64::from(iy) * 0.197 - 1.07,
+                        f64::from(iz) * 0.211 - 0.83,
+                    );
+                    let s = p.sample(q);
+                    assert!((0.0..=1.0).contains(&s.fac), "fac out of range: {}", s.fac);
+                    assert!(s.color.iter().all(|c| (0.0..=1.0).contains(c)), "color out of range");
+                    out.extend_from_slice(&[to_u8(s.color[0]), to_u8(s.color[1]), to_u8(s.color[2]), to_u8(s.fac)]);
+                }
+            }
+        }
+        out
+    }
+
+    fn all_patterns() -> Vec<(&'static str, Procedural)> {
+        let ramp = ColorRamp::evenly(&[[0.17, 0.11, 0.05], [0.77, 0.6, 0.42]], RampMode::Linear).expect("ramp");
+        vec![
+            ("noise", Procedural::new(Pattern::Noise(Noise { scale: 3.0, detail: 3.5, distortion: 0.4, seed: 7, ..Noise::default() }))),
+            ("noise_ramp", Procedural::new(Pattern::Noise(Noise::default())).with(Modifier::Ramp(ramp))),
+            ("voronoi_f1", Procedural::new(Pattern::Voronoi(Voronoi { scale: 3.0, ..Voronoi::default() }))),
+            ("voronoi_cell", Procedural::new(Pattern::Voronoi(Voronoi { scale: 3.0, randomness: 0.6, output: VoronoiOutput::Cell, seed: 3 }))),
+            ("checker", Procedural::new(Pattern::Checker(Checker::default()))),
+            ("brick", Procedural::new(Pattern::Brick(Brick { scale: 3.0, ..Brick::default() }))),
+            ("gradient", Procedural::new(Pattern::Gradient(Gradient { kind: GradientKind::Quadratic, ..Gradient::default() }))),
+            ("spherical", Procedural::new(Pattern::Gradient(Gradient { kind: GradientKind::Spherical, scale: 0.7, ..Gradient::default() }))),
+            ("wave_bands", Procedural::new(Pattern::Wave(Wave { distortion: 0.8, ..Wave::default() }))),
+            ("wave_rings", Procedural::new(Pattern::Wave(Wave { kind: WaveKind::Rings, axis: Axis::Z, scale: 2.0, ..Wave::default() })).with(Modifier::Invert)),
+            ("constant", Procedural::new(Pattern::Constant([0.2, 0.4, 0.6]))),
+        ]
+    }
+
+    #[test]
+    fn outputs_match_golden_hashes() {
+        // Golden FNV-1a hashes of the 8-bit output. A change here means baked textures change.
+        let golden: [(&str, u64); 11] = GOLDEN;
+        let got: Vec<(&str, u64)> = all_patterns().iter().map(|(n, p)| (*n, fnv1a(&render(p)))).collect();
+        assert_eq!(got, golden.to_vec());
+    }
+
+    const GOLDEN: [(&str, u64); 11] = [
+        ("noise", 0x44F9_160A_F52C_15C1),
+        ("noise_ramp", 0xF955_772E_EE3F_4491),
+        ("voronoi_f1", 0x1E5F_E3F5_1143_7DF9),
+        ("voronoi_cell", 0xACB3_52A1_DEC5_39BC),
+        ("checker", 0x130F_F806_0369_7C25),
+        ("brick", 0x0DCA_1EE2_6BE7_267C),
+        ("gradient", 0x1B8B_0ADA_8A01_81A5),
+        ("spherical", 0xC5CE_CD7E_67EB_9C1D),
+        ("wave_bands", 0xC8D9_CF6B_4E3C_220D),
+        ("wave_rings", 0x7A7A_BF81_1001_5CC5),
+        ("constant", 0xF9CB_AEA9_7F04_AE25),
+    ];
+
+    #[test]
+    fn evaluation_is_repeatable_and_patterns_vary() {
+        for (name, p) in all_patterns() {
+            let a = render(&p);
+            assert_eq!(a, render(&p), "{name} is not repeatable");
+            if name != "constant" {
+                let distinct: std::collections::BTreeSet<&[u8]> = a.chunks(4).collect();
+                assert!(distinct.len() > 1, "{name} is constant over the lattice");
+            }
+        }
+    }
+
+    #[test]
+    fn seeds_change_noise_and_non_finite_points_are_safe() {
+        let a = Procedural::new(Pattern::Noise(Noise { seed: 1, ..Noise::default() }));
+        let b = Procedural::new(Pattern::Noise(Noise { seed: 2, ..Noise::default() }));
+        assert_ne!(render(&a), render(&b));
+        for (_, p) in all_patterns() {
+            for q in [Vec3::new(f64::NAN, 0.0, 0.0), Vec3::new(f64::INFINITY, 1.0, 2.0), Vec3::new(1e300, -1e300, 1e18)] {
+                let s = p.sample(q);
+                assert!(s.fac.is_finite() && s.color.iter().all(|c| c.is_finite()));
+                assert!((0.0..=1.0).contains(&s.fac));
+            }
+        }
+    }
+
+    #[test]
+    fn perlin_is_zero_on_the_lattice_bounded_and_continuous() {
+        for i in -3..4 {
+            assert_eq!(perlin3(Vec3::new(f64::from(i), f64::from(i * 2), 5.0), 9), 0.0);
+        }
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        for i in 0..4000 {
+            let t = f64::from(i);
+            let p = Vec3::new(t * 0.0371, t * 0.0533 + 0.3, t * 0.0297 - 2.0);
+            let v = perlin3(p, 0);
+            lo = lo.min(v);
+            hi = hi.max(v);
+            let near = perlin3(p + Vec3::splat(1e-6), 0);
+            assert!((v - near).abs() < 1e-4, "discontinuity at {p:?}");
+        }
+        assert!(lo < -0.5 && hi > 0.5, "range too narrow: {lo}..{hi}");
+        assert!(lo >= -1.0 && hi <= 1.0);
+    }
+
+    #[test]
+    fn fbm_detail_adds_fine_structure_and_stays_normalized() {
+        let mut rough = 0.0;
+        let mut smooth = 0.0;
+        for i in 0..2000 {
+            let p = Vec3::new(f64::from(i) * 0.01, 0.37, 0.71);
+            let q = p + Vec3::new(0.01, 0.0, 0.0);
+            rough += (fbm(p, 6.0, 0.7, 2.0, 0) - fbm(q, 6.0, 0.7, 2.0, 0)).abs();
+            smooth += (fbm(p, 0.0, 0.7, 2.0, 0) - fbm(q, 0.0, 0.7, 2.0, 0)).abs();
+            assert!((0.0..=1.0).contains(&fbm(p, 2.5, 0.5, 2.0, 4)));
+        }
+        assert!(rough > smooth * 1.5, "detail has no effect: {rough} vs {smooth}");
+        // Fractional detail blends between the neighbouring whole octave counts.
+        let p = Vec3::new(0.31, 0.62, 0.93);
+        let (a, b, mid) = (fbm(p, 2.0, 0.5, 2.0, 0), fbm(p, 3.0, 0.5, 2.0, 0), fbm(p, 2.5, 0.5, 2.0, 0));
+        assert!((mid - 0.5 * (a + b)).abs() < 1e-12);
+        // Hostile parameters are clamped.
+        assert!(fbm(p, f64::NAN, f64::NAN, f64::NAN, 0).is_finite());
+        assert!(fbm(p, 1e9, -5.0, 0.0, 0).is_finite());
+    }
+
+    #[test]
+    fn checker_alternates_between_its_two_colors() {
+        let c = Checker { scale: 1.0, a: [1.0, 0.0, 0.0], b: [0.0, 0.0, 1.0] };
+        let p = Procedural::new(Pattern::Checker(c));
+        assert_eq!(p.color(Vec3::new(0.5, 0.5, 0.5)), c.a);
+        assert_eq!(p.color(Vec3::new(1.5, 0.5, 0.5)), c.b);
+        assert_eq!(p.color(Vec3::new(1.5, 1.5, 0.5)), c.a);
+        assert_eq!(p.color(Vec3::new(-0.5, 0.5, 0.5)), c.b);
+        assert_eq!(p.color(Vec3::new(1.5, 1.5, 1.5)), c.b);
+        // A face lying exactly on a lattice plane is stable.
+        assert_eq!(p.color(Vec3::new(0.5, 0.5, 1.0)), p.color(Vec3::new(0.7, 0.2, 1.0)));
+    }
+
+    #[test]
+    fn brick_has_mortar_joints_tinted_bricks_and_a_running_bond() {
+        let b = Brick { scale: 1.0, mortar: 0.1, ..Brick::default() };
+        let p = Procedural::new(Pattern::Brick(b));
+        // Cells are phased by a quarter: bricks span x in -0.25..0.75, courses z in -0.125..0.375.
+        let center = p.sample(Vec3::new(0.25, 0.0, 0.125));
+        assert!(center.fac >= 0.5);
+        assert_ne!(center.color, b.mortar_color);
+        // Horizontal joint between courses at z = 0.375.
+        assert_eq!(p.sample(Vec3::new(0.25, 0.0, 0.375)).color, b.mortar_color);
+        assert_eq!(p.sample(Vec3::new(0.25, 0.0, 0.375)).fac, 0.0);
+        // Vertical joint at x = 0.75 in the even course, shifted by half a brick in the odd one.
+        assert_eq!(p.sample(Vec3::new(0.75, 0.0, 0.125)).color, b.mortar_color);
+        assert_ne!(p.sample(Vec3::new(0.75, 0.0, 0.625)).color, b.mortar_color);
+        assert_eq!(p.sample(Vec3::new(0.25, 0.0, 0.625)).color, b.mortar_color);
+        // No mortar when the joint width is zero.
+        let solid = Procedural::new(Pattern::Brick(Brick { mortar: 0.0, ..b }));
+        assert!(render(&solid).chunks(4).all(|px| px[3] >= 127));
+        // Axis-aligned faces at round coordinates are not swallowed by a joint.
+        let wall = Procedural::new(Pattern::Brick(Brick { scale: 4.0, ..Brick::default() }));
+        for face in [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0)] {
+            for plane in [-0.75, -0.5, 0.5, 0.75, 1.0] {
+                let on_face = (0..200)
+                    .filter(|i| {
+                        let (a, b) = (f64::from(*i) * 0.0071 - 0.7, f64::from(*i) * 0.0043 - 0.4);
+                        let q = Vec3::new(
+                            if face.x > 0.0 { plane } else { a },
+                            if face.y > 0.0 { plane } else if face.x > 0.0 { a } else { b },
+                            if face.z > 0.0 { plane } else { b },
+                        );
+                        wall.sample(q).fac > 0.0
+                    })
+                    .count();
+                assert!(on_face > 120, "only {on_face} of 200 samples are brick on {face:?} = {plane}");
+            }
+        }
+    }
+
+    #[test]
+    fn gradients_and_waves_have_the_documented_shape() {
+        let lin = Procedural::new(Pattern::Gradient(Gradient { axis: Axis::X, ..Gradient::default() }));
+        assert_eq!(lin.value(Vec3::new(-0.5, 9.0, 9.0)), 0.0);
+        assert_eq!(lin.value(Vec3::new(0.0, 9.0, 9.0)), 0.5);
+        assert_eq!(lin.value(Vec3::new(0.5, 9.0, 9.0)), 1.0);
+        assert_eq!(lin.value(Vec3::new(7.0, 0.0, 0.0)), 1.0);
+        let quad = Procedural::new(Pattern::Gradient(Gradient { kind: GradientKind::Quadratic, axis: Axis::Y, ..Gradient::default() }));
+        assert_eq!(quad.value(Vec3::new(0.0, 0.0, 0.0)), 0.25);
+        let sph = Procedural::new(Pattern::Gradient(Gradient { kind: GradientKind::Spherical, ..Gradient::default() }));
+        assert_eq!(sph.value(Vec3::ZERO), 1.0);
+        assert!((sph.value(Vec3::new(0.3, 0.0, 0.4)) - 0.5).abs() < 1e-12);
+        assert_eq!(sph.value(Vec3::new(2.0, 0.0, 0.0)), 0.0);
+
+        let bands = Procedural::new(Pattern::Wave(Wave { scale: 2.0, ..Wave::default() }));
+        assert!(bands.value(Vec3::ZERO) < 1e-9);
+        assert!((bands.value(Vec3::new(0.25, 3.0, -2.0)) - 1.0).abs() < 1e-9);
+        assert!((bands.value(Vec3::new(0.1, 0.0, 0.0)) - bands.value(Vec3::new(0.6, 5.0, 5.0))).abs() < 1e-9);
+        let rings = Procedural::new(Pattern::Wave(Wave { kind: WaveKind::Rings, axis: Axis::Z, scale: 1.0, ..Wave::default() }));
+        let r = |x: f64, y: f64, z: f64| rings.value(Vec3::new(x, y, z));
+        assert!((r(0.3, 0.4, 0.0) - r(0.5, 0.0, 9.0)).abs() < 1e-9);
+        assert!((r(0.5, 0.0, 0.0) - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn voronoi_distance_and_cells_behave() {
+        // No randomness: feature points sit at cell centers.
+        let grid = Procedural::new(Pattern::Voronoi(Voronoi { scale: 1.0, randomness: 0.0, ..Voronoi::default() }));
+        assert!(grid.value(Vec3::new(0.5, 0.5, 0.5)) < 1e-12);
+        assert!((grid.value(Vec3::new(0.5, 0.5, 0.9)) - 0.4).abs() < 1e-12);
+        assert!((grid.value(Vec3::new(-0.5, 2.5, 0.75)) - 0.25).abs() < 1e-12);
+        // Cell output is constant inside a cell and differs between cells.
+        let cells = Procedural::new(Pattern::Voronoi(Voronoi { scale: 1.0, randomness: 0.0, output: VoronoiOutput::Cell, seed: 5 }));
+        assert_eq!(cells.color(Vec3::new(0.3, 0.4, 0.6)), cells.color(Vec3::new(0.7, 0.6, 0.4)));
+        assert_ne!(cells.color(Vec3::new(0.5, 0.5, 0.5)), cells.color(Vec3::new(1.5, 0.5, 0.5)));
+        // F1 is continuous across cell borders with full randomness.
+        let f1 = Procedural::new(Pattern::Voronoi(Voronoi { scale: 1.0, ..Voronoi::default() }));
+        for i in 0..500 {
+            let p = Vec3::new(f64::from(i) * 0.013, 0.4, 0.6);
+            assert!((f1.value(p) - f1.value(p + Vec3::new(1e-6, 0.0, 0.0))).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn color_ramp_interpolates_sorts_and_validates() {
+        let ramp = ColorRamp::new(vec![(1.0, [1.0, 1.0, 1.0]), (0.0, [0.0, 0.0, 0.0]), (0.5, [1.0, 0.0, 0.0])], RampMode::Linear).expect("ramp");
+        assert_eq!(ramp.stops()[1].0, 0.5);
+        assert_eq!(ramp.eval(0.0), [0.0; 3]);
+        assert_eq!(ramp.eval(0.25), [0.5, 0.0, 0.0]);
+        assert_eq!(ramp.eval(0.5), [1.0, 0.0, 0.0]);
+        assert_eq!(ramp.eval(0.75), [1.0, 0.5, 0.5]);
+        assert_eq!(ramp.eval(1.0), [1.0; 3]);
+        assert_eq!(ramp.eval(-4.0), [0.0; 3]);
+        assert_eq!(ramp.eval(9.0), [1.0; 3]);
+        assert_eq!(ramp.eval(f64::NAN), [0.0; 3]);
+        let stepped = ColorRamp { mode: RampMode::Constant, ..ramp };
+        assert_eq!(stepped.eval(0.49), [0.0; 3]);
+        assert_eq!(stepped.eval(0.5), [1.0, 0.0, 0.0]);
+        assert_eq!(stepped.eval(0.99), [1.0, 0.0, 0.0]);
+        assert_eq!(stepped.eval(1.0), [1.0; 3]);
+        // Stops that do not reach the ends hold their color outside.
+        let inner = ColorRamp::new(vec![(0.4, [0.2; 3]), (0.6, [0.8; 3])], RampMode::Linear).expect("ramp");
+        assert_eq!(inner.eval(0.1), [0.2; 3]);
+        assert_eq!(inner.eval(0.9), [0.8; 3]);
+        assert_eq!(ColorRamp::evenly(&[[0.3; 3]], RampMode::Linear).expect("one").eval(0.7), [0.3; 3]);
+        assert!(ColorRamp::new(Vec::new(), RampMode::Linear).is_err());
+        assert!(ColorRamp::new(vec![(f64::NAN, [0.0; 3])], RampMode::Linear).is_err());
+        // Ramp output drives the scalar value; invert flips it.
+        let p = Procedural::new(Pattern::Constant([0.5; 3]))
+            .with(Modifier::Ramp(ColorRamp::evenly(&[[0.2; 3], [0.6; 3]], RampMode::Linear).expect("ramp")));
+        assert!((p.value(Vec3::ZERO) - 0.4).abs() < 1e-12);
+        assert!((p.with(Modifier::Invert).value(Vec3::ZERO) - 0.6).abs() < 1e-12);
     }
 }
