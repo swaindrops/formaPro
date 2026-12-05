@@ -1147,7 +1147,13 @@ impl BitWriter {
 /// Zero-dependency pure-Rust L1-streaming PNG encoder (2-row ring buffer = ~3 KB instead of 786 KB!).
 /// Combines PNG Sub-filter + RFC 1951 Fixed-Huffman LZ77/RLE + incremental Adler-32 in one L1-hot pass.
 fn encode_png_rgb(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
-    let row_len = (w as usize) * 3;
+    encode_png_bpp(w, h, rgb, 3, 2)
+}
+
+/// Shared 8-bit PNG encoder: `bpp` bytes per pixel (3 = RGB, 4 = RGBA), `color_type` per the PNG spec.
+/// Callers guarantee `w > 0`, `h > 0` and `rgb.len() >= w * h * bpp`.
+pub(crate) fn encode_png_bpp(w: u32, h: u32, rgb: &[u8], bpp: usize, color_type: u8) -> Vec<u8> {
+    let row_len = (w as usize) * bpp;
     let stride = 1 + row_len;
     let raw_len = (h as usize) * stride;
     let check_stride = stride <= 32768;
@@ -1170,11 +1176,11 @@ fn encode_png_rgb(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
         cur_row[0] = 1u8;
         let off = y * row_len;
         let src_row = &rgb[off..off + row_len];
-        cur_row[1..4].copy_from_slice(&src_row[0..3]);
-        for ((d, &cur), &left) in cur_row[4..]
+        cur_row[1..1 + bpp].copy_from_slice(&src_row[0..bpp]);
+        for ((d, &cur), &left) in cur_row[1 + bpp..]
             .iter_mut()
-            .zip(&src_row[3..])
-            .zip(&src_row[..row_len - 3])
+            .zip(&src_row[bpp..])
+            .zip(&src_row[..row_len - bpp])
         {
             *d = cur.wrapping_sub(left);
         }
@@ -1296,7 +1302,7 @@ fn encode_png_rgb(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
     ihdr[0..4].copy_from_slice(&w.to_be_bytes());
     ihdr[4..8].copy_from_slice(&h.to_be_bytes());
     ihdr[8] = 8; // bit depth
-    ihdr[9] = 2; // color type 2 = truecolor RGB
+    ihdr[9] = color_type; // 2 = truecolor RGB, 6 = RGBA
     ihdr[10] = 0; // compression
     ihdr[11] = 0; // filter
     ihdr[12] = 0; // interlace
@@ -1522,7 +1528,7 @@ const fn make_crc32_table() -> [u32; 256] {
 
 const CRC32_TABLE: [u32; 256] = make_crc32_table();
 
-fn crc32(tag: &[u8; 4], data: &[u8]) -> u32 {
+pub(crate) fn crc32(tag: &[u8; 4], data: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
     for &b in tag.iter().chain(data.iter()) {
         crc = CRC32_TABLE[((crc ^ b as u32) & 0xFF) as usize] ^ (crc >> 8);

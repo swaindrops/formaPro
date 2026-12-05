@@ -12,6 +12,7 @@
 
 pub mod boolean;
 pub mod curves;
+pub mod decode;
 pub mod deform;
 pub mod export;
 pub mod features;
