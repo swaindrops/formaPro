@@ -444,11 +444,17 @@ fn draw_line(rgb: &mut [u8], w: usize, h: usize, a: [f64; 2], b: [f64; 2], c: [u
 
 /// Render the UV layout of `parts` in UV set `set` (0 or 1): the unit square with a light grid,
 /// the first part's base color texture for that set (or a checker) underneath, every face's UV
-/// outline (one color per part) and overlapping UV coverage in magenta.
+/// outline (one color per part) and overlapping UV coverage in magenta. Parts are read through
+/// [`crate::uv_project::uv_ready_mesh`], so the view shows the UVs an export would write.
 pub fn render_uv_layout_png_bytes(parts: &[&PolyMesh], size: usize, set: u8) -> Result<Vec<u8>, String> {
     let size = size.clamp(128, 2048);
     let set = set.min(1);
     let view = if set == 0 { "uv" } else { "uv1" };
+    // Show the UVs export writes: recorded projections re-applied and natural UVs for textured
+    // faces (borrowed, so parts that need neither are drawn as stored).
+    let prepared: Vec<std::borrow::Cow<'_, PolyMesh>> = parts.iter().map(|m| crate::uv_project::uv_ready_mesh(m)).collect();
+    let parts: Vec<&PolyMesh> = prepared.iter().map(|m| &**m).collect();
+    let parts = parts.as_slice();
 
     // UV bounds (always include the unit square).
     let (mut u0, mut v0, mut u1, mut v1) = (0.0f64, 0.0f64, 1.0f64, 1.0f64);

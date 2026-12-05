@@ -606,7 +606,9 @@ impl<'a> SceneExportNode<'a> {
         if self.trs.is_identity() {
             std::borrow::Cow::Borrowed(self.mesh.as_ref())
         } else {
-            std::borrow::Cow::Owned(self.trs.transform_mesh(self.mesh))
+            // Fill export UVs in prototype space first (a no-op borrow for parts that need
+            // none) so a placed copy maps like the GLB instance of the same prototype.
+            std::borrow::Cow::Owned(self.trs.transform_mesh(&crate::uv_project::uv_ready_mesh(self.mesh)))
         }
     }
 }

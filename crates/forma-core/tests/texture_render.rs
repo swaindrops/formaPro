@@ -273,9 +273,12 @@ fn scene_render_with_two_textured_parts() {
     assert!(count(&img, |c| c[0] > 120 && c[1] < 40 && c[2] < 40) > 50, "red texels of part a");
     s.render_preview_scene_view_bytes(256, "quad").expect("scene quad");
 
-    // UV view: part b has no UVs and is skipped; part a outlines in the first color.
+    // UV view: part a outlines in the first color; textured part b has no stored UVs and is
+    // drawn with the natural UVs an export would write for it.
     let uv = decode_png(&s.render_preview_scene_view_bytes(256, "uv").expect("uv")).expect("png");
-    assert!(count(&uv, |c| c == [28, 78, 216]) > 100);
+    let (first, second) = (count(&uv, |c| c == [28, 78, 216]), count(&uv, |c| c == [220, 38, 38]));
+    assert!(first > 30, "first part outlines: {first}");
+    assert!(second > 30, "natural UVs of the textured part: {second}");
     let mut b_uv = b;
     for fi in 0..b_uv.faces.len() {
         b_uv.faces[fi].uvs = vec![[0.1, 0.1], [0.3, 0.1], [0.3, 0.3], [0.1, 0.3]];
@@ -292,4 +295,51 @@ fn layout_api_rejects_empty_and_is_deterministic() {
     let m = uv_box();
     let a = render_uv_layout_png_bytes(&[&m, &m], 300, 0).expect("two");
     assert_eq!(a, render_uv_layout_png_bytes(&[&m, &m], 300, 0).expect("again"));
+}
+
+/// The `uv` view shows what export writes: a textured part without stored UVs is drawn with its
+/// natural UVs instead of failing, and a recorded projection is re-applied to rebuilt faces.
+#[test]
+fn uv_view_shows_export_uvs_for_parts_without_stored_uvs() {
+    let textured = with_mat(make_box(1.0, 1.0, 1.0, 1), tex_mat(TextureRef::new(checker2())));
+    assert!(textured.faces.iter().all(|f| f.uvs.is_empty()));
+    let png = render_view_png_bytes(&textured, 256, "uv").expect("textured part has export UVs");
+    let ready = forma_core::uv_ready_mesh(&textured).into_owned();
+    assert!(ready.faces.iter().all(|f| f.uvs.len() == f.verts.len()));
+    assert!(png == render_view_png_bytes(&ready, 256, "uv").expect("ready"), "same picture as the export-ready mesh");
+    assert!(png == render_view_png_bytes(&textured, 256, "uv").expect("again"), "deterministic");
+
+    // Untextured and never projected: still nothing to show.
+    let err = render_view_png_bytes(&make_box(1.0, 1.0, 1.0, 1), 256, "uv").expect_err("no UVs");
+    assert!(err.contains("no UVs in set 0"), "{err}");
+    // The material samples set 0 only, so set 1 stays empty.
+    assert!(render_view_png_bytes(&textured, 256, "uv1").is_err());
+}
+
+/// Scene previews fill UVs per part (like scene export), not on the merged scene: a second
+/// part must not change how the first one is mapped.
+#[test]
+fn scene_preview_maps_each_part_like_its_own_export() {
+    let mut t = TextureRef::new(checker2());
+    t.filter = Filter::Nearest;
+    let mut a = make_box(1.0, 1.0, 1.0, 1);
+    for v in &mut a.verts {
+        *v += Vec3::new(0.25, 0.0, 0.25);
+    }
+    let a = with_mat(a, tex_mat(t));
+    let mut b = make_box(1.0, 1.0, 1.0, 1);
+    for v in &mut b.verts {
+        *v += Vec3::new(6.0, 0.0, 0.0);
+    }
+    let mut s = Scene::new();
+    s.set_part("a", a.clone()).expect("a");
+    s.set_part("b", b.clone()).expect("b");
+    let got = s.render_preview_scene_view_bytes(256, "front").expect("scene");
+    let mut merged = forma_core::uv_ready_mesh(&a).into_owned();
+    merged.append_mesh(&b);
+    assert!(got == render_view_png_bytes(&merged, 256, "front").expect("merged"), "scene preview differs from per-part UV fill");
+    // Projecting after the merge stretches one repeat over the 7 unit wide scene instead.
+    let mut late = a;
+    late.append_mesh(&b);
+    assert!(got != render_view_png_bytes(&late, 256, "front").expect("late"), "test scene cannot tell the two apart");
 }
