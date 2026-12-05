@@ -185,7 +185,7 @@ export interface TopicOptions {
 export class FormaSession {
   /** Set the session model unit (`m`, `cm`, `mm`, `um`, `in`, `ft`). */
   setUnit(unit: FormaUnit | string): string;
-  /** Attach an in-memory binary asset (`.glb`, `.obj`, `.stl`) for `load("name")` calls in WASM. */
+  /** Attach an in-memory binary asset (`.glb`, `.obj`, `.stl`, or `.png`/`.jpg` texture) for `load("name")` and `mat(base="name")` in WASM. */
   insertAsset(name: string, bytes: Uint8Array): string;
   /** Evaluate a modeling script transactionally and return invariants + diff. */
   eval(code: string, opts?: SessionEvalOptions): FormaObservation;

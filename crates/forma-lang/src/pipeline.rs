@@ -569,6 +569,20 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
             "double_sided",
             "faces",
             "tag",
+            "base",
+            "mr",
+            "orm",
+            "normal",
+            "normal_scale",
+            "ao",
+            "ao_strength",
+            "emissive_map",
+            "tile",
+            "offset",
+            "rotate",
+            "wrap",
+            "filter",
+            "uv",
         ],
         "mirror" => &["axis", "union"],
         "pattern_linear" | "array" => &["count", "n", "step", "union"],
@@ -614,6 +628,113 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
+    /// Texture keywords of `mat(...)`: image slots plus one shared sampler/transform.
+    /// `explicit` = whether color, metallic and roughness were given by the caller.
+    fn apply_mat_textures(
+        &self,
+        mat: &mut forma_core::Material,
+        kw: &HashMap<String, Val>,
+        explicit: [bool; 3],
+        ctx: &str,
+    ) -> Result<(), String> {
+        use forma_core::{Filter, TexTransform, TextureRef, Wrap};
+        const SLOTS: [&str; 6] = ["base", "mr", "orm", "normal", "ao", "emissive_map"];
+        if !SLOTS.iter().any(|k| kw.contains_key(*k)) {
+            for k in ["tile", "offset", "rotate", "wrap", "filter", "uv", "normal_scale", "ao_strength"] {
+                if kw.contains_key(k) {
+                    return Err(format!("{ctx}: '{k}=' needs an image map (base=, mr=, orm=, normal=, ao= or emissive_map=)"));
+                }
+            }
+            return Ok(());
+        }
+        let pair = |key: &str| -> Result<Option<[f32; 2]>, String> {
+            match kw.get(key) {
+                None => Ok(None),
+                Some(Val::Num(n)) => Ok(Some([*n as f32, *n as f32])),
+                Some(Val::List(items)) if items.len() == 2 => {
+                    Ok(Some([items[0].as_num(ctx)? as f32, items[1].as_num(ctx)? as f32]))
+                }
+                Some(_) => Err(format!("{ctx}: {key}= expects a number or (u, v)")),
+            }
+        };
+        let tile = pair("tile")?;
+        let offset = match kw.get("offset") {
+            Some(Val::Num(_)) => return Err(format!("{ctx}: offset= expects (u, v)")),
+            _ => pair("offset")?,
+        };
+        let rotate = kw.get("rotate").map(|v| v.as_num(ctx)).transpose()?;
+        let transform = if tile.is_some() || offset.is_some() || rotate.is_some() {
+            let t = TexTransform {
+                offset: offset.unwrap_or([0.0, 0.0]),
+                rotation: (rotate.unwrap_or(0.0).to_radians()) as f32,
+                scale: tile.unwrap_or([1.0, 1.0]),
+            };
+            if !(t.offset.iter().chain(t.scale.iter()).all(|x| x.is_finite()) && t.rotation.is_finite()) {
+                return Err(format!("{ctx}: tile/offset/rotate must be finite"));
+            }
+            Some(t)
+        } else {
+            None
+        };
+        let wrap = match kw.get("wrap").map(|v| v.as_str(ctx)).transpose()? {
+            None | Some("repeat") => Wrap::Repeat,
+            Some("clamp") => Wrap::Clamp,
+            Some("mirror") => Wrap::Mirror,
+            Some(o) => return Err(format!("{ctx}: wrap='{o}' (use repeat|clamp|mirror)")),
+        };
+        let filter = match kw.get("filter").map(|v| v.as_str(ctx)).transpose()? {
+            None | Some("linear") => Filter::Linear,
+            Some("nearest") => Filter::Nearest,
+            Some(o) => return Err(format!("{ctx}: filter='{o}' (use linear|nearest)")),
+        };
+        let tex_coord = match kw.get("uv").map(|v| v.as_num(ctx)).transpose()? {
+            None => 0u8,
+            Some(0.0) => 0,
+            Some(1.0) => 1,
+            Some(n) => return Err(format!("{ctx}: uv={n} (use 0 or 1)")),
+        };
+        let tex = |key: &str| -> Result<Option<TextureRef>, String> {
+            let Some(v) = kw.get(key) else { return Ok(None) };
+            let path = v.as_str(ctx)?;
+            let image = self.scene.load_image(path).map_err(|e| format!("{ctx}: {key}=: {e}"))?;
+            Ok(Some(TextureRef { image, tex_coord, wrap_s: wrap, wrap_t: wrap, filter, transform }))
+        };
+        mat.base_color_tex = tex("base")?;
+        mat.metallic_roughness_tex = tex("mr")?;
+        mat.normal_tex = tex("normal")?;
+        mat.occlusion_tex = tex("ao")?;
+        mat.emissive_tex = tex("emissive_map")?;
+        if let Some(orm) = tex("orm")? {
+            if mat.metallic_roughness_tex.is_some() || mat.occlusion_tex.is_some() {
+                return Err(format!("{ctx}: orm= already sets mr= and ao="));
+            }
+            mat.metallic_roughness_tex = Some(orm.clone());
+            mat.occlusion_tex = Some(orm);
+        }
+        // glTF multiplies factors by the maps: neutral defaults unless set explicitly.
+        if mat.base_color_tex.is_some() && !explicit[0] {
+            mat.color = [1.0, 1.0, 1.0, mat.color[3]];
+        }
+        if mat.metallic_roughness_tex.is_some() {
+            if !explicit[1] {
+                mat.metallic = 1.0;
+            }
+            if !explicit[2] {
+                mat.roughness = 1.0;
+            }
+        }
+        if mat.emissive_tex.is_some() && !kw.contains_key("emissive") {
+            mat.emissive = [1.0, 1.0, 1.0];
+        }
+        if let Some(n) = kw.get("normal_scale") {
+            mat.normal_scale = n.as_num(ctx)? as f32;
+        }
+        if let Some(n) = kw.get("ao_strength") {
+            mat.occlusion_strength = (n.as_num(ctx)? as f32).clamp(0.0, 1.0);
+        }
+        Ok(())
+    }
+
     fn enter(&mut self) -> Result<(), String> {
         self.depth += 1;
         if self.depth > MAX_PARSE_DEPTH {
@@ -2283,7 +2404,7 @@ impl<'a> Parser<'a> {
                     .transpose()?
                     .unwrap_or(false);
                 let tag_filter = kw.get("faces").or_else(|| kw.get("tag")).map(|v| v.as_str(&ctx)).transpose()?;
-                let mat = forma_core::Material {
+                let mut mat = forma_core::Material {
                     name: mname,
                     color: rgba,
                     metallic: metallic.clamp(0.0, 1.0),
@@ -2293,7 +2414,14 @@ impl<'a> Parser<'a> {
                     transmission: transmission.clamp(0.0, 1.0),
                     ior: ior.clamp(1.0, 3.0),
                     double_sided,
+                    ..Default::default()
                 };
+                let explicit = [
+                    kw.contains_key("color") || pos.get(1).is_some(),
+                    kw.contains_key("metallic") || kw.contains_key("m") || pos.get(2).is_some(),
+                    kw.contains_key("roughness") || kw.contains_key("r") || pos.get(3).is_some(),
+                ];
+                self.apply_mat_textures(&mut mat, &kw, explicit, &ctx)?;
                 mesh.assign_material(mat, tag_filter);
                 Ok(mesh)
             }

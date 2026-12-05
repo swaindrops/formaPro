@@ -120,6 +120,9 @@ fn table() -> Vec<String> {
     rows
 }
 
+/// Hashes captured before texture support. The only intended change is the `unwrap`
+/// script's OBJ, which now carries its LSCM UVs as `vt` records (`unwrap()` is a UV op).
+/// `unwrap_obj_without_vt_matches_pre_texture_bytes` proves nothing else in it changed.
 const EXPECTED: &[&str] = &[
     "flange/single.glb=3618b5ab6b736999",
     "flange/single.obj=8ce26a9cc6e09364",
@@ -170,21 +173,21 @@ const EXPECTED: &[&str] = &[
     "bevel_subsurf/scenepath.glb=73ed8b924605c396",
     "bevel_subsurf/scenepath.obj=89842da6999dfffa",
     "unwrap/single.glb=56e23733b531fe8a",
-    "unwrap/single.obj=1fccec93270a9265",
+    "unwrap/single.obj=653a25ab9f06d0ac",
     "unwrap/single.stl=9d83484929e389ec",
     "unwrap/single.3mf=33e7046d4a392d91",
     "unwrap/single.step=3591a7079167325a",
     "unwrap/single.png=1a5b180e21258410",
     "unwrap/scene.glb=cc2bda24a0672f18",
-    "unwrap/scene.obj=291ae6554883fb8f",
+    "unwrap/scene.obj=d3caa2ecbda3f7fe",
     "unwrap/scene.stl=9d83484929e389ec",
     "unwrap/scene.3mf=5975f92e7dbe21ad",
     "unwrap/scene.step=9c7ee29d90b621fa",
     "unwrap/scene.png=1a5b180e21258410",
     "unwrap/path.glb=56e23733b531fe8a",
-    "unwrap/path.obj=1fccec93270a9265",
+    "unwrap/path.obj=653a25ab9f06d0ac",
     "unwrap/scenepath.glb=cc2bda24a0672f18",
-    "unwrap/scenepath.obj=291ae6554883fb8f",
+    "unwrap/scenepath.obj=d3caa2ecbda3f7fe",
     "scene_groups/single.glb=510e76f21e2263e1",
     "scene_groups/single.obj=4939bcc91a520b2f",
     "scene_groups/single.stl=923c0666842c0f68",
@@ -236,4 +239,36 @@ fn untextured_exports_are_byte_identical() {
         }
     }
     assert!(bad.is_empty(), "untextured output changed:\n{}", bad.join("\n"));
+}
+
+/// Strip `vt` records and `/vt` face references from OBJ text.
+fn strip_vt(obj: &[u8]) -> Vec<u8> {
+    let text = std::str::from_utf8(obj).expect("utf8");
+    let mut out = String::new();
+    for line in text.lines() {
+        if line.starts_with("vt ") {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("f ") {
+            let idx: Vec<&str> = rest.split(' ').map(|t| t.split('/').next().unwrap_or(t)).collect();
+            out.push_str("f ");
+            out.push_str(&idx.join(" "));
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out.into_bytes()
+}
+
+#[test]
+fn unwrap_obj_without_vt_matches_pre_texture_bytes() {
+    let (_, src) = SCRIPTS.iter().find(|(n, _)| *n == "unwrap").expect("unwrap script");
+    let s = build(src);
+    let mesh = s.merged_mesh(None).expect("mesh");
+    let single = s.export_mesh_bytes(&mesh, "obj").expect("obj");
+    assert!(std::str::from_utf8(&single).expect("utf8").contains("\nvt "));
+    assert_eq!(format!("{:016x}", fnv(&strip_vt(&single))), "1fccec93270a9265");
+    let scene = s.export_scene_bytes("obj").expect("obj");
+    assert_eq!(format!("{:016x}", fnv(&strip_vt(&scene))), "291ae6554883fb8f");
 }

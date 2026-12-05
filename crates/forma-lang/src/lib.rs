@@ -153,7 +153,14 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - Pass `scene: true` to MCP `export` (or `--scene` in `forma eval` / `forma render` / `forma draw`) to export ALL named parts & instances together (`.glb`/`.blend` hierarchy, `.obj` `o <name>` groups, multi-`<object>` `.3mf`, multi-solid `.step`, combined `.stl`, and full-scene `.png`/`.svg` previews). Without `--scene`, only the last-modified part exports.\n\
              - Prefix temporary/helper meshes with `_` (e.g. `_bar = ...`) so they stay local and do not appear in `scene.parts` or `scene: true` exports; remove an existing named part or instance set with `del(\"name\")`."
         ),
-        other => Err(format!("unknown spec topic '{other}' (valid: deform, curves, uv, remesh, scene)")),
+        "texture" | "textures" => Ok(
+            "Forma-Pipe // Image Textures (glTF slots; paths resolve like load(), or uploaded asset keys):\n\
+             - `mat(name, base=\"albedo.png\", mr=, orm=, normal=, normal_scale=1, ao=, ao_strength=1, emissive_map=)` — PNG/JPEG maps; mr: G=roughness B=metallic; orm= sets mr+ao from one image\n\
+             - shared by that call's maps: `tile=(u,v)|s offset=(u,v) rotate=deg` (KHR_texture_transform), `wrap=\"repeat|clamp|mirror\"`, `filter=\"linear|nearest\"`, `uv=0|1` (UV set)\n\
+             - maps multiply factors; unset color/metallic/roughness/emissive default to 1 when a map drives them. Faces without UVs get box projection (1 repeat per metre); use `unwrap()` for LSCM UVs\n\
+             - export: `.glb` embeds images; `.obj` to a path also writes `<stem>.mtl` + images"
+        ),
+        other => Err(format!("unknown spec topic '{other}' (valid: deform, curves, uv, remesh, scene, texture)")),
     }
 }
 
