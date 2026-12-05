@@ -427,3 +427,88 @@ fn uvs1_and_recipe_survive_mesh_maintenance() {
     assert!(merged.faces[..n_self].iter().all(|f| a.matches(f) && !b.matches(f)));
     assert!(merged.faces[n_self..].iter().all(|f| b.matches(f) && !a.matches(f)));
 }
+
+/// External image URIs may only name files below the GLB's own directory.
+#[test]
+fn glb_external_uri_cannot_leave_the_source_directory() {
+    let a = image("tex.png", 8);
+    let mut m = uv_box();
+    m.assign_material(Material { base_color_tex: Some(TextureRef::new(a.clone())), ..Default::default() }, None);
+    let glb = write_glb_bytes(&m, true).expect("glb");
+
+    let root = std::env::temp_dir().join(format!("forma_tex_uri_guard_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = root.join("model");
+    std::fs::create_dir_all(dir.join("maps")).expect("mkdir");
+    std::fs::write(root.join("secret.png"), &*a.bytes).expect("png");
+    std::fs::write(dir.join("maps").join("ok.png"), &*a.bytes).expect("png");
+    let secret_abs = root.join("secret.png").to_string_lossy().into_owned();
+
+    let load = |uri: &str| -> bool {
+        let bytes = with_image_entry(&glb, serde_json::json!({ "uri": uri }));
+        let path = dir.join("m.glb");
+        std::fs::write(&path, &bytes).expect("glb");
+        let mesh = import_mesh(&path).expect("geometry always loads");
+        assert!(!mesh.faces.is_empty());
+        mesh.materials[0].base_color_tex.is_some()
+    };
+    assert!(load("maps/ok.png"), "plain relative path below the model");
+    assert!(load("./maps/ok.png"));
+    for uri in [
+        "../secret.png",
+        "maps/../../secret.png",
+        "%2e%2e/secret.png",
+        "%2E%2E%2Fsecret.png",
+        "maps/%2e%2e/%2e%2e/secret.png",
+        "..%5Csecret.png",
+        "..\\secret.png",
+        secret_abs.as_str(),
+        &format!("file://{secret_abs}"),
+        &format!("file:{secret_abs}"),
+        "C:\\secret.png",
+        "C:/secret.png",
+        "//host/share/secret.png",
+        "http://example.invalid/secret.png",
+        "maps/ok.png%00.txt",
+        "maps",
+        "",
+    ] {
+        assert!(!load(uri), "URI {uri:?} must not resolve");
+    }
+
+    #[cfg(unix)]
+    {
+        // Symlinks that point outside the model directory are refused, both as the file
+        // itself and as a directory on the way to it.
+        std::os::unix::fs::symlink(root.join("secret.png"), dir.join("link.png")).expect("symlink");
+        std::os::unix::fs::symlink(&root, dir.join("up")).expect("symlink dir");
+        assert!(!load("link.png"), "file symlink escaping the directory");
+        assert!(!load("up/secret.png"), "directory symlink escaping the directory");
+        // A symlink that stays inside is fine.
+        std::os::unix::fs::symlink(dir.join("maps").join("ok.png"), dir.join("inside.png")).expect("symlink");
+        assert!(load("inside.png"));
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A GLB opened by bare file name (`load("model.glb")` from the working directory) has an
+/// empty parent path (`Path::new("m.glb").parent() == Some("")`); textures beside it must
+/// still resolve. Cargo runs integration tests from the package root, so a fixture path
+/// relative to it stands in for "a file below the working directory".
+#[test]
+fn glb_external_uri_resolves_against_an_empty_base_dir() {
+    let jpg = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/jpeg/gray_16x16.jpg")).expect("fixture");
+    let a = image("tex.png", 8);
+    let mut m = uv_box();
+    m.assign_material(Material { base_color_tex: Some(TextureRef::new(a)), ..Default::default() }, None);
+    let glb = with_image_entry(
+        &write_glb_bytes(&m, true).expect("glb"),
+        serde_json::json!({ "uri": "tests/fixtures/jpeg/gray_16x16.jpg" }),
+    );
+    assert_eq!(std::path::Path::new("m.glb").parent(), Some(std::path::Path::new("")));
+    for base in ["", "."] {
+        let got = forma_core::import::read_glb_bytes_with_base(&glb, None, Some(std::path::Path::new(base))).expect("import");
+        let tex = got.materials[0].base_color_tex.as_ref().unwrap_or_else(|| panic!("base dir {base:?} must resolve"));
+        assert_eq!(tex.image.hash, forma_core::image::fnv1a64(&jpg));
+    }
+}

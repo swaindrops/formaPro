@@ -549,7 +549,10 @@ impl GltfTexCtx<'_> {
                 if !safe {
                     return None;
                 }
-                let base = std::fs::canonicalize(self.base_dir?).ok()?;
+                // `Path::new("model.glb").parent()` is the empty path: that is the working directory.
+                let base_dir = self.base_dir?;
+                let base_dir = if base_dir.as_os_str().is_empty() { Path::new(".") } else { base_dir };
+                let base = std::fs::canonicalize(base_dir).ok()?;
                 let full = std::fs::canonicalize(base.join(rel_path)).ok()?;
                 if !full.starts_with(&base) {
                     return None; // symlink escaping the source directory
