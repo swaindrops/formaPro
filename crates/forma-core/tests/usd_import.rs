@@ -562,3 +562,56 @@ fn usdc_and_usdz_round_trip_through_import() {
         assert!(got.faces.iter().all(|f| f.uvs.len() == f.verts.len()), "{fmt:?} UVs survive");
     }
 }
+
+/// A `.usda` opened by bare file name (`load("model.usda")` from the working directory) has an
+/// empty parent path; textures beside it must still resolve. Cargo runs integration tests from
+/// the package root, so a fixture path relative to it stands in for "below the working directory".
+#[test]
+fn usda_texture_resolves_against_an_empty_base_dir() {
+    let rel = "tests/fixtures/jpeg/gray_16x16.jpg";
+    let jpg = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)).expect("fixture");
+    let layer = format!(
+        r#"#usda 1.0
+(
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+def Mesh "m" (
+    prepend apiSchemas = ["MaterialBindingAPI"]
+)
+{{
+    int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0, 1, 2]
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+    texCoord2f[] primvars:st = [(0, 0), (1, 0), (0, 1)] (
+        interpolation = "faceVarying"
+    )
+    rel material:binding = </Mat>
+}}
+def Material "Mat"
+{{
+    token outputs:surface.connect = </Mat/PS.outputs:surface>
+    def Shader "PS"
+    {{
+        uniform token info:id = "UsdPreviewSurface"
+        color3f inputs:diffuseColor.connect = </Mat/Tex.outputs:rgb>
+        token outputs:surface
+    }}
+    def Shader "Tex"
+    {{
+        uniform token info:id = "UsdUVTexture"
+        asset inputs:file = @{rel}@
+        float3 outputs:rgb
+    }}
+}}
+"#
+    );
+    for base in ["", "."] {
+        let (parts, rep) = forma_core::usd::read_usd_bytes(layer.as_bytes(), Some(std::path::Path::new(base))).expect("import");
+        let tex = parts[0].mesh.materials[0]
+            .base_color_tex
+            .as_ref()
+            .unwrap_or_else(|| panic!("base dir {base:?} must resolve: {rep:?}"));
+        assert_eq!(tex.image.hash, forma_core::image::fnv1a64(&jpg));
+    }
+}

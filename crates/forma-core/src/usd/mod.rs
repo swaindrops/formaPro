@@ -265,6 +265,8 @@ fn read_dir_asset(base_dir: Option<&Path>, asset: &str) -> Result<Vec<u8>, Strin
         return Err("only plain relative paths below the file's directory are allowed".into());
     }
     let base = base_dir.ok_or("no base directory to resolve external files (use .usdz to embed textures)")?;
+    // `Path::new("model.usda").parent()` is the empty path: that is the working directory.
+    let base = if base.as_os_str().is_empty() { std::path::Path::new(".") } else { base };
     let base = std::fs::canonicalize(base).map_err(|e| format!("base directory: {e}"))?;
     let full = std::fs::canonicalize(base.join(rel)).map_err(|e| format!("not found ({e})"))?;
     if !full.starts_with(&base) {
