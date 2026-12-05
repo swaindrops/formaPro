@@ -28,7 +28,7 @@ function printHelp() {
       `KEY OPTIONS:\n` +
       `  --scene               Export/render/draw ALL named parts together\n` +
       `                        (default without --scene exports ONLY the last-modified part)\n` +
-      `  --out, -o FILE        Export mesh (.glb, .obj, .stl, .3mf, .step, .blend)\n` +
+      `  --out, -o FILE        Export mesh (.glb, .obj, .stl, .3mf, .step, .usda, .usdc, .usd, .usdz, .blend)\n` +
       `  --render PNG          Render studio preview PNG (combine with --scene for full assembly)\n` +
       `  --view VIEW           Preview angle: quad|front|back|right|left|top|iso|uv|uv1 (default: quad)\n` +
       `  --size PX             Preview PNG size in pixels (default: 512)\n` +

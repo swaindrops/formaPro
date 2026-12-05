@@ -4,7 +4,7 @@
 //!   1. `eval`    — Execute transactional Forma-Pipe code; returns compact state & spatial diff
 //!   2. `inspect` — Return scene invariants/tags or a domain topic spec without mutating state
 //!   3. `tx`      — Copy-on-write snapshot control (`checkpoint`, `rollback`, `undo`, `reset`)
-//!   4. `export`  — Export `.glb`, `.step`, `.3mf`, `.stl`, `.obj`, `.svg`, `.blend` (via Blender bridge), or 4-view `.png`
+//!   4. `export`  — Export `.glb`, `.step`, `.3mf`, `.stl`, `.obj`, `.usda`, `.usdc`, `.usd`, `.usdz`, `.svg`, `.blend` (via Blender bridge), or 4-view `.png`
 
 use forma_core::{Scene, SceneError};
 use forma_lang::{eval_script, spec_topic, Dialect, SPEC_PIPE};
@@ -119,7 +119,7 @@ fn tools_schema() -> Value {
         },
         {
             "name": "export",
-            "description": "Export .glb/.step/.3mf/.stl/.obj/.svg/.blend/.png (PNGs return inline).",
+            "description": "Export .glb/.step/.3mf/.stl/.obj/.usda/.usdc/.usd/.usdz/.svg/.blend/.png (PNGs return inline).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1322,6 +1322,31 @@ p4 = cyl(0.5, 1, at=(12, 0, 0))";
             partial.text
         );
 
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn fused_eval_out_writes_usda_and_usdz() {
+        let tmp_dir = std::env::temp_dir().join(format!("forma-mcp-usd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let a = tmp_dir.join("scene.usdz");
+        let b = tmp_dir.join("part.usda");
+        let mut scene = Scene::new();
+        let r = handle_tool_call(
+            &mut scene,
+            "eval",
+            &json!({
+                "code": "a = box(1,1,1) | mat(\"red\", color=(1,0,0))\nb = cyl(0.5, 1, at=(2,0,0))",
+                "out": [a.to_str().unwrap()],
+                "scene": true
+            }),
+        );
+        assert!(!r.is_error, "{}", r.text);
+        let z = std::fs::read(&a).unwrap();
+        assert!(forma_core::usd::UsdzArchive::open(&z).unwrap().get("scene.usdc").is_some());
+        let e = handle_tool_call(&mut scene, "export", &json!({ "path": b.to_str().unwrap(), "part": "a" }));
+        assert!(!e.is_error, "{}", e.text);
+        assert!(std::fs::read_to_string(&b).unwrap().contains("def Xform \"a\""));
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

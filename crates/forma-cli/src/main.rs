@@ -1,10 +1,10 @@
 //! forma: Unix-composable headless 3D modeling CLI for AI agents.
 //!
 //! Usage:
-//!   forma eval [--dialect pipe|compact] [--unit m|cm|mm|um|in|ft] [--strict|--no-strict] [--no-fs] [--allow-import-dir DIR] [--json] [--scene] [--out FILE] [--render PNG] [--draw SVG] [file|-]
+//!   forma eval [--dialect pipe|compact] [--unit m|cm|mm|um|in|ft] [--up y|z] [--strict|--no-strict] [--no-fs] [--allow-import-dir DIR] [--json] [--scene] [--out FILE] [--render PNG] [--draw SVG] [file|-]
 //!   forma render [--scene] [--no-fs] [--allow-import-dir DIR] [--size 512] [--view quad|front|back|right|left|top|iso|uv|uv1] --out preview.png [file|-]
 //!   forma draw [--scene] [--no-fs] [--allow-import-dir DIR] --out blueprint.svg [file|-]
-//!   forma inspect [--unit m|cm|mm|um|in|ft] [--yup|--no-yup] [--json] <file.(glb|obj|stl)>
+//!   forma inspect [--unit m|cm|mm|um|in|ft] [--yup|--no-yup] [--json] <file.(glb|obj|stl|usda|usdc|usd|usdz)>
 //!   forma spec [--dialect pipe|compact] [--topic TOPIC] [--gbnf]
 //!   forma version | --version | -V
 
@@ -24,11 +24,11 @@ fn print_help() {
         "forma {VERSION} — pure-Rust headless 3D polyhedral modeling engine for AI agents\n\
          \n\
          USAGE:\n\
-           forma eval [--scene] [--out FILE] [--render PNG] [--view VIEW] [--size 512] [--draw SVG] [--unit UNIT] [--strict|--no-strict] [--no-fs] [--allow-import-dir DIR] [--critique] [--raw-box] [--json] [--dialect pipe|compact] [file|-]\n\
+           forma eval [--scene] [--out FILE] [--render PNG] [--view VIEW] [--size 512] [--draw SVG] [--unit UNIT] [--up y|z] [--strict|--no-strict] [--no-fs] [--allow-import-dir DIR] [--critique] [--raw-box] [--json] [--dialect pipe|compact] [file|-]\n\
            forma lint [--unit UNIT] [--strict|--no-strict] [--no-fs] [--allow-import-dir DIR] [--raw-box] [--json] [--dialect pipe|compact] [file|-]\n\
            forma render [--scene] [--no-fs] [--allow-import-dir DIR] [--size 512] [--view quad|front|back|right|left|top|iso|uv|uv1] --out preview.png [file|-]\n\
            forma draw [--scene] [--no-fs] [--allow-import-dir DIR] --out blueprint.svg [file|-]\n\
-           forma inspect [--unit m|cm|mm|um|in|ft] [--yup|--no-yup] [--json] <file.(glb|obj|stl)>\n\
+           forma inspect [--unit m|cm|mm|um|in|ft] [--yup|--no-yup] [--json] <file.(glb|obj|stl|usda|usdc|usd|usdz)>\n\
            forma spec [--dialect pipe|compact] [--topic deform|curves|uv|remesh|scene|texture] [--gbnf]\n\
            forma version | --version | -V\n\
            forma --help\n\
@@ -36,12 +36,13 @@ fn print_help() {
          KEY OPTIONS:\n\
            --scene               Export/render/draw ALL named parts together\n\
                                  (default without --scene exports ONLY the last-modified part)\n\
-           --out, -o FILE        Export mesh (.glb, .obj, .stl, .3mf, .step, .blend)\n\
+           --out, -o FILE        Export mesh (.glb, .obj, .stl, .3mf, .step, .usda, .usdc, .usd, .usdz, .blend)\n\
            --render PNG          Render studio preview PNG (combine with --scene for full assembly)\n\
            --view VIEW           Preview angle: quad|front|back|right|left|top|iso|uv|uv1 (default: quad)\n\
            --size PX             Preview PNG size in pixels (default: 512)\n\
            --draw SVG            Emit 3-view orthographic blueprint SVG (combine with --scene for full assembly)\n\
            --unit, -u UNIT       Model unit: m|cm|mm|um|in|ft (default: m)\n\
+           --up y|z              Up axis for USD export (.usda/.usdc/.usd/.usdz) (default: y)\n\
            --strict/--no-strict  Enforce watertight manifold geometry (default: --strict)\n\
            --critique            Run deterministic craftsmanship lint & assembly contact checks\n\
            --json                Emit machine-readable JSON observation to stdout\n\
@@ -181,13 +182,22 @@ fn main() {
                 }
             }
             let Some(path_str) = mesh_file else {
-                eprintln!("ERR: `forma inspect` requires a mesh file (.glb, .obj, or .stl)");
+                eprintln!("ERR: `forma inspect` requires a mesh file (.glb, .obj, .stl, or .usda/.usdc/.usd/.usdz)");
                 process::exit(2);
             };
             let path = PathBuf::from(&path_str);
             let t0 = std::time::Instant::now();
-            match forma_core::import::import_mesh_with_opts(&path, yup) {
-                Ok(mesh) => {
+            let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+            let imported = if forma_core::usd::is_usd_ext(ext) {
+                std::fs::read(&path)
+                    .map_err(|e| format!("read {}: {e}", path.display()))
+                    .and_then(|b| forma_core::usd::import_usd_mesh(&b, path.parent(), yup))
+                    .map(|(m, rep)| (m, rep.skipped))
+            } else {
+                forma_core::import::import_mesh_with_opts(&path, yup).map(|m| (m, Vec::new()))
+            };
+            match imported {
+                Ok((mesh, notes)) => {
                     let inv = MeshInvariants::compute(&mesh);
                     let feats = forma_core::features::extract_features(&mesh);
                     let ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -195,11 +205,14 @@ fn main() {
                         .file_stem()
                         .and_then(|s| s.to_str())
                         .unwrap_or("mesh");
-                    let text = format!(
+                    let mut text = format!(
                         "OK [{ms:.2}ms]\n{}\n{}",
                         inv.summary_line(name),
                         feats.summary(name, unit)
                     );
+                    for note in &notes {
+                        text.push_str(&format!("\nnote: usd import: {note}"));
+                    }
                     if as_json {
                         println!(
                             "{}",
@@ -240,6 +253,7 @@ fn main() {
     let is_draw_cmd = args[0] == "draw";
     let mut dialect = Dialect::Pipe;
     let mut unit: Option<Unit> = None;
+    let mut up_axis = 'y';
     let mut strict = true;
     let mut allow_fs_import = true;
     let mut fs_import_root: Option<PathBuf> = None;
@@ -277,6 +291,17 @@ fn main() {
                     eprintln!("ERR: {e}");
                     process::exit(2);
                 }));
+                i += 2;
+            }
+            "--up" => {
+                if i + 1 >= args.len() {
+                    eprintln!("ERR: --up requires value (y|z)");
+                    process::exit(2);
+                }
+                up_axis = forma_core::usd::parse_up_axis(&args[i + 1]).unwrap_or_else(|e| {
+                    eprintln!("ERR: {e}");
+                    process::exit(2);
+                });
                 i += 2;
             }
             "--out" | "-o" => {
@@ -413,6 +438,7 @@ fn main() {
     if let Some(u) = unit {
         scene.unit = u;
     }
+    scene.usd_up_z = up_axis == 'z';
 
     match eval_script(&mut scene, dialect, &src) {
         Ok(obs) => {

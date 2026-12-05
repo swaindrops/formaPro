@@ -164,6 +164,8 @@ pub struct Scene {
     last_exported_rev: Option<u64>,
     /// Length unit of model coordinates (default metre); declared/converted by unit-aware exporters.
     pub unit: Unit,
+    /// USD export up axis: `false` = Y-up (default, converted like GLB), `true` = Z-up (native axes).
+    pub usd_up_z: bool,
     pub strict_manifold: bool,
     pub allow_fs_import: bool,
     pub fs_import_root: Option<std::path::PathBuf>,
@@ -180,6 +182,9 @@ impl Default for Scene {
     }
 }
 
+/// Named parts plus import notes (`load_scene()` sources).
+pub type NamedPartsWithNotes = (Vec<(String, PolyMesh)>, Vec<String>);
+
 impl Scene {
     pub fn new() -> Self {
         Self {
@@ -195,6 +200,7 @@ impl Scene {
             last_rendered_rev: None,
             last_exported_rev: None,
             unit: Unit::default(),
+            usd_up_z: false,
             strict_manifold: false,
             allow_fs_import: true,
             fs_import_root: None,
@@ -305,6 +311,9 @@ impl Scene {
     /// Load a mesh from attached in-memory assets or (if `allow_fs_import`) from disk,
     /// with an optional explicit `yup` override for `.glb` imports.
     pub fn load_asset_mesh_with_opts(&self, path_or_key: &str, yup: Option<bool>) -> Result<PolyMesh, String> {
+        if self.is_usd_source(path_or_key) {
+            return self.load_asset_mesh_noted(path_or_key, yup).map(|(m, _)| m);
+        }
         let ext = Path::new(path_or_key).extension().and_then(|s| s.to_str());
         let mut mesh = if let Some(bytes) = self.assets.get(path_or_key) {
             crate::import::import_mesh_bytes_with_opts(bytes, ext.unwrap_or("glb"), yup)?
@@ -321,6 +330,68 @@ impl Scene {
             mesh.scale(Vec3::new(s, s, s));
         }
         Ok(mesh)
+    }
+
+    /// True when `path_or_key` names a USD file: by extension, or (for an attached asset key
+    /// without a mesh extension) by content.
+    fn is_usd_source(&self, path_or_key: &str) -> bool {
+        let ext = Path::new(path_or_key).extension().and_then(|s| s.to_str());
+        match ext {
+            Some(e) if crate::usd::is_usd_ext(e) => true,
+            Some(e) if matches!(e.to_ascii_lowercase().as_str(), "glb" | "obj" | "stl") => false,
+            _ => self.assets.get(path_or_key).is_some_and(|b| crate::usd::sniff(b).is_some()),
+        }
+    }
+
+    /// Read a USD file (attached asset or guarded path) as named parts in the scene unit,
+    /// plus the import report lines. External `.usda` textures resolve below the file's
+    /// directory (never for in-memory assets; use `.usdz` there).
+    pub fn load_usd_parts(
+        &self,
+        path_or_key: &str,
+        yup: Option<bool>,
+    ) -> Result<NamedPartsWithNotes, String> {
+        let opts = crate::usd::ReadOptions { meters_per_unit: self.unit.meters_per_unit(), yup_override: yup };
+        let (parts, report) = if let Some(bytes) = self.assets.get(path_or_key) {
+            crate::usd::read_usd_bytes_with(bytes, None, &opts)?
+        } else {
+            use std::io::Read;
+            let path = self.resolve_import_path(path_or_key)?;
+            let file = std::fs::File::open(&path).map_err(|e| format!("read {path_or_key}: {e}"))?;
+            let mut bytes = Vec::new();
+            file.take(crate::usd::MAX_USD_IMPORT_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| format!("read {path_or_key}: {e}"))?;
+            crate::usd::read_usd_bytes_with(&bytes, path.parent(), &opts)?
+        };
+        Ok((parts.into_iter().map(|p| (p.name, p.mesh)).collect(), report.skipped))
+    }
+
+    /// `load()` with import notes: USD files merge every Mesh into one mesh (like multi-node
+    /// GLB) and return the import report; other formats return no notes.
+    pub fn load_asset_mesh_noted(&self, path_or_key: &str, yup: Option<bool>) -> Result<(PolyMesh, Vec<String>), String> {
+        if self.is_usd_source(path_or_key) {
+            let (parts, notes) = self.load_usd_parts(path_or_key, yup)?;
+            let mut it = parts.into_iter();
+            let (_, mut mesh) = it.next().ok_or("USD file contains no importable Mesh prims")?;
+            for (_, m) in it {
+                mesh.append_mesh(&m);
+            }
+            return Ok((mesh, notes));
+        }
+        self.load_asset_mesh_with_opts(path_or_key, yup).map(|m| (m, Vec::new()))
+    }
+
+    /// `load_scene()` / `load_solid()` sources: GLB nodes or USD Mesh prims as named parts.
+    pub fn load_scene_parts_noted(
+        &self,
+        path_or_key: &str,
+        yup: Option<bool>,
+    ) -> Result<NamedPartsWithNotes, String> {
+        if self.is_usd_source(path_or_key) {
+            return self.load_usd_parts(path_or_key, yup);
+        }
+        self.load_glb_parts(path_or_key, yup).map(|p| (p, Vec::new()))
     }
 
     fn resolve_import_path(&self, path_or_key: &str) -> Result<std::path::PathBuf, String> {
@@ -546,6 +617,9 @@ impl Scene {
     /// Export `mesh` (typically from [`Scene::merged_mesh`]) to in-memory bytes by extension,
     /// using this scene's model unit.
     pub fn export_mesh_bytes(&self, mesh: &PolyMesh, ext: &str) -> Result<Vec<u8>, String> {
+        if crate::usd::is_usd_ext(ext) {
+            return crate::usd::export_mesh_usd_bytes(mesh, "forma_mesh", ext, self.unit, self.usd_up_axis());
+        }
         crate::export::export_mesh_bytes_with_unit(mesh, ext, self.unit)
     }
 
@@ -689,10 +763,49 @@ impl Scene {
             "svg" => self
                 .export_blueprint_svg_scene_string()
                 .map(String::into_bytes),
+            e if crate::usd::is_usd_ext(e) => self.export_scene_usd_bytes(e, "scene").map(|(b, _)| b),
             other => Err(SceneError::OpFailed(format!(
-                "unsupported scene export extension '.{other}' (supported: .glb, .obj, .stl, .3mf, .step, .stp, .png, .svg)"
+                "unsupported scene export extension '.{other}' (supported: .glb, .obj, .stl, .3mf, .step, .stp, .usda, .usdc, .usd, .usdz, .png, .svg)"
             ))),
         }
+    }
+
+    /// USD export up axis as `'y'` or `'z'`.
+    pub fn usd_up_axis(&self) -> char {
+        if self.usd_up_z { 'z' } else { 'y' }
+    }
+
+    fn usd_options(&self, ext: &str) -> Result<crate::usd::UsdExportOptions, SceneError> {
+        let format = crate::usd::UsdFormat::from_ext(ext)
+            .ok_or_else(|| SceneError::OpFailed(format!("not a USD extension: '{ext}'")))?;
+        Ok(crate::usd::UsdExportOptions { format, up_axis: self.usd_up_axis(), unit: self.unit })
+    }
+
+    fn usd_scene_parts(&self) -> Result<Vec<crate::usd::UsdPart<'_>>, SceneError> {
+        if self.parts.is_empty() && self.instances.is_empty() {
+            return Err(SceneError::EmptyScene);
+        }
+        Ok(self
+            .placed_nodes()
+            .map(|n| (n.name, n.mesh.as_ref(), Some(n.trs)))
+            .collect())
+    }
+
+    /// Export ALL named parts and instances as a USD scene (`usda`, `usdz`; `usdc`/`usd` not
+    /// yet supported) rooted at `/<root_name>`. Returns `(bytes, warnings)`.
+    pub fn export_scene_usd_bytes(&self, ext: &str, root_name: &str) -> Result<(Vec<u8>, Vec<String>), SceneError> {
+        let opts = self.usd_options(ext)?;
+        let parts = self.usd_scene_parts()?;
+        crate::usd::export_usd_bytes(&parts, root_name, &opts).map_err(SceneError::OpFailed)
+    }
+
+    /// Export ALL named parts and instances as a USD scene file named after its stem
+    /// (`.usda` also writes `<stem>_textures/`). Returns warnings.
+    pub fn export_scene_usd_file(&self, path: &Path) -> Result<Vec<String>, SceneError> {
+        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or_default();
+        let opts = self.usd_options(ext)?;
+        let parts = self.usd_scene_parts()?;
+        crate::usd::export_usd_file(&parts, path, &opts).map_err(SceneError::OpFailed)
     }
 
     /// Export all named scene parts as a multi-part scene file
@@ -725,8 +838,12 @@ impl Scene {
                 std::fs::write(path, &bytes).map_err(|e| SceneError::OpFailed(e.to_string()))?;
                 Ok(bytes.len())
             }
+            e if crate::usd::is_usd_ext(e) => {
+                self.export_scene_usd_file(path)?;
+                Ok(std::fs::metadata(path).map(|m| m.len() as usize).unwrap_or(0))
+            }
             _ => Err(SceneError::OpFailed(format!(
-                "unsupported scene export extension '.{ext}' (supported: .glb, .blend, .obj, .3mf, .stl, .step, .png, .svg)"
+                "unsupported scene export extension '.{ext}' (supported: .glb, .blend, .obj, .3mf, .stl, .step, .usda, .usdc, .usd, .usdz, .png, .svg)"
             ))),
         }
     }
@@ -1420,11 +1537,21 @@ impl Scene {
                 .parts
                 .get(p)
                 .ok_or_else(|| SceneError::UnknownPart(p.to_string(), self.part_list_str()))?;
-            export_mesh_with_name(&entry.mesh, path, self.unit, p).map_err(SceneError::OpFailed)?;
+            if path_is_usd(path) {
+                crate::usd::export_mesh_usd_file(&entry.mesh, p, path, self.unit, self.usd_up_axis())
+                    .map_err(SceneError::OpFailed)?;
+            } else {
+                export_mesh_with_name(&entry.mesh, path, self.unit, p).map_err(SceneError::OpFailed)?;
+            }
             return Ok(entry.inv.clone());
         }
         let mesh = self.merged_scene_mesh()?;
-        export_mesh_with_unit(&mesh, path, self.unit).map_err(SceneError::OpFailed)?;
+        if path_is_usd(path) {
+            crate::usd::export_mesh_usd_file(&mesh, "forma_mesh", path, self.unit, self.usd_up_axis())
+                .map_err(SceneError::OpFailed)?;
+        } else {
+            export_mesh_with_unit(&mesh, path, self.unit).map_err(SceneError::OpFailed)?;
+        }
         Ok(MeshInvariants::compute(&mesh))
     }
 
@@ -1737,6 +1864,10 @@ fn write_png_file(path: &Path, bytes: &[u8]) -> Result<(), SceneError> {
     w.flush().map_err(|e| SceneError::OpFailed(e.to_string()))
 }
 
+fn path_is_usd(path: &Path) -> bool {
+    path.extension().and_then(|s| s.to_str()).is_some_and(crate::usd::is_usd_ext)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1786,4 +1917,3 @@ mod tests {
         );
     }
 }
-

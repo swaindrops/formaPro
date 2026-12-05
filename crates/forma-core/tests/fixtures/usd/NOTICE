@@ -1,0 +1,27 @@
+The files `gen_*.usdc`, `gen_splines.usda` and `ball.maya.usdc` in this directory are test
+assets of the Alliance for OpenUSD (AOUSD) core specification supplemental repository
+(`core-spec-supplemental`, release of December 2025), copied unmodified from
+`file_formats/tests/assets/binary/`.
+
+Copyright the Alliance for OpenUSD and its contributors.
+Licensed under the Apache License, Version 2.0 (the "License"); you may not use these files
+except in compliance with the License. You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software distributed under the
+License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+either express or implied. See the License for the specific language governing permissions and
+limitations under the License.
+
+The expected values checked in `tests/usd_crate.rs` follow that repository's
+`file_formats/tests/test_binary.py`.
+
+The files under text/usda/ and text/baseline/ are copied unmodified from the
+Alliance for OpenUSD (AOUSD) core specification supplemental compliance suite
+(core-spec-supplemental, release dec2025, file_formats/tests/assets/text/).
+
+Copyright (c) Alliance for OpenUSD and contributors.
+Licensed under the Apache License, Version 2.0
+(http://www.apache.org/licenses/LICENSE-2.0). They are used here only as
+test data for Forma's USDA reader.

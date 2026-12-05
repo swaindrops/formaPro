@@ -1111,13 +1111,16 @@ pub fn union_glb_parts(parts: Vec<(String, PolyMesh)>) -> Result<PolyMesh, Strin
     operands.try_fold(first, |out, shell| boolean_op(&out, &shell, BoolOp::Union, None, 0))
 }
 
-/// Import mesh bytes by format extension (`glb`, `obj`, `stl`) with optional `yup` override for `.glb`.
+/// Import mesh bytes by format extension (`glb`, `obj`, `stl`, `usda`/`usdc`/`usd`/`usdz`) with
+/// optional `yup` override for `.glb` and USD. USD meshes are merged into one mesh in metres;
+/// external `.usda` textures are not resolved without a base directory.
 pub fn import_mesh_bytes_with_opts(bytes: &[u8], ext: &str, yup: Option<bool>) -> Result<PolyMesh, String> {
     match ext.trim_start_matches('.').to_lowercase().as_str() {
         "glb" => read_glb_bytes_with_opts(bytes, yup),
         "obj" => read_obj_bytes(bytes),
         "stl" => read_stl_bytes(bytes),
-        other => Err(format!("unsupported import extension '.{other}' (supported: .glb, .obj, .stl)")),
+        "usda" | "usdc" | "usd" | "usdz" => crate::usd::import_usd_mesh(bytes, None, yup).map(|(m, _)| m),
+        other => Err(format!("unsupported import extension '.{other}' (supported: .glb, .obj, .stl, .usda, .usdc, .usd, .usdz)")),
     }
 }
 
@@ -1135,6 +1138,9 @@ pub fn import_mesh_with_opts(path: &Path, yup: Option<bool>) -> Result<PolyMesh,
     let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
     if ext.eq_ignore_ascii_case("glb") {
         return read_glb_bytes_with_base(&bytes, yup, path.parent());
+    }
+    if crate::usd::is_usd_ext(ext) {
+        return crate::usd::import_usd_mesh(&bytes, path.parent(), yup).map(|(m, _)| m);
     }
     import_mesh_bytes_with_opts(&bytes, ext, yup)
 }

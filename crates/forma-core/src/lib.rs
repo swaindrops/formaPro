@@ -8,6 +8,7 @@
 //! - Copy-on-write (Arc) transactional snapshots/rollback and automatic topological invariants
 //! - Compact (~100-token) spatial/topological observation & delta channel
 //! - Native binary GLB (glTF 2.0 Y-up), faceted STEP AP214, 3MF, OBJ, and binary STL export
+//! - OpenUSD `.usda` / `.usdc` / `.usd` / `.usdz` export and import (UsdPreviewSurface materials, textures, GeomSubsets)
 //! - A scene-level model length unit (default metre) that unit-aware exporters (3MF, STEP, GLB) honour
 
 pub mod boolean;
@@ -31,6 +32,7 @@ pub mod selector;
 pub mod spatial;
 pub mod tangent;
 pub mod units;
+pub mod usd;
 pub mod uv;
 pub mod uv_policy;
 pub mod uv_project;
