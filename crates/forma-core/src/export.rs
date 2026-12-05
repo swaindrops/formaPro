@@ -1899,7 +1899,7 @@ pub fn write_3mf_with_unit(mesh: &PolyMesh, path: &Path, unit: Unit) -> Result<(
     w.flush().map_err(|e| e.to_string())
 }
 
-fn zip_crc32(data: &[u8]) -> u32 {
+pub(crate) fn zip_crc32(data: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
     for &b in data {
         crc ^= b as u32;
@@ -2272,7 +2272,7 @@ pub fn write_step_with_unit(mesh: &PolyMesh, path: &Path, unit: Unit) -> Result<
     w.flush().map_err(|e| e.to_string())
 }
 
-/// Export by extension string (`glb`, `obj`, `stl`, `3mf`, `step`, `stp`) into memory bytes,
+/// Export by extension string (`glb`, `obj`, `stl`, `3mf`, `step`, `stp`, `usda`, `usdz`) into memory bytes,
 /// treating model coordinates as metres.
 pub fn export_mesh_bytes(mesh: &PolyMesh, ext: &str) -> Result<Vec<u8>, String> {
     export_mesh_bytes_with_unit(mesh, ext, Unit::Meter)
@@ -2282,6 +2282,7 @@ pub fn export_mesh_bytes(mesh: &PolyMesh, ext: &str) -> Result<Vec<u8>, String> 
 ///
 /// - `3mf` / `step` / `stp`: coordinates are kept in model units and the unit is declared in the file.
 /// - `glb`: glTF is defined in metres, so positions are scaled from `unit` to metres.
+/// - `usda` / `usdz`: Y-up, coordinates kept in model units, `metersPerUnit` declares the unit.
 /// - `obj` / `stl`: no unit field exists; coordinates are written in model units (slicers read STL as mm).
 pub fn export_mesh_bytes_with_unit(mesh: &PolyMesh, ext: &str, unit: Unit) -> Result<Vec<u8>, String> {
     match ext.trim_start_matches('.').to_lowercase().as_str() {
@@ -2290,8 +2291,9 @@ pub fn export_mesh_bytes_with_unit(mesh: &PolyMesh, ext: &str, unit: Unit) -> Re
         "stl" => write_stl_binary_bytes(mesh),
         "3mf" => write_3mf_bytes_with_unit(mesh, unit),
         "step" | "stp" => write_step_bytes_with_unit(mesh, unit),
+        "usda" | "usdz" | "usdc" | "usd" => crate::usd::export_mesh_usd_bytes(mesh, "forma_mesh", ext, unit, 'y'),
         other => Err(format!(
-            "unsupported export extension '.{other}' (supported: .glb, .obj, .stl, .3mf, .step)"
+            "unsupported export extension '.{other}' (supported: .glb, .obj, .stl, .3mf, .step, .usda, .usdz)"
         )),
     }
 }
@@ -2473,13 +2475,14 @@ pub(crate) fn export_mesh_with_name(
         "stl" => write_stl_binary(mesh, path),
         "3mf" => write_3mf_with_unit(mesh, path, unit),
         "step" | "stp" => write_step_with_unit(mesh, path, unit),
+        "usda" | "usdz" | "usdc" | "usd" => crate::usd::export_mesh_usd_file(mesh, name, path, unit, 'y').map(|_| ()),
         #[cfg(not(target_arch = "wasm32"))]
         "blend" => write_blend_with_unit(mesh, path, unit),
         _ => {
             #[cfg(not(target_arch = "wasm32"))]
-            let supported = ".glb, .obj, .stl, .3mf, .step, .blend";
+            let supported = ".glb, .obj, .stl, .3mf, .step, .usda, .usdz, .blend";
             #[cfg(target_arch = "wasm32")]
-            let supported = ".glb, .obj, .stl, .3mf, .step";
+            let supported = ".glb, .obj, .stl, .3mf, .step, .usda, .usdz";
             Err(format!("unsupported export extension '.{ext}' (supported: {supported})"))
         }
     }

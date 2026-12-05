@@ -473,7 +473,7 @@ pub unsafe extern "C" fn forma_session_tx(
     })
 }
 
-/// Export mesh bytes for format (`glb`, `obj`, `stl`, `3mf`, `step`, `stp`, `svg`, `png`).
+/// Export mesh bytes for format (`glb`, `obj`, `stl`, `3mf`, `step`, `stp`, `usda`, `usdz`, `svg`, `png`).
 /// `part_len == 0` exports the default merged/latest part.
 ///
 /// # Safety
@@ -563,7 +563,7 @@ pub extern "C" fn forma_session_export_scene(id: u32) -> u32 {
     })
 }
 
-/// Export all named scene parts in the requested format (`glb`, `obj`, `stl`, `3mf`, `step`, `stp`, `png`, `svg`).
+/// Export all named scene parts in the requested format (`glb`, `obj`, `stl`, `3mf`, `step`, `stp`, `usda`, `usdz`, `png`, `svg`).
 ///
 /// # Safety
 ///

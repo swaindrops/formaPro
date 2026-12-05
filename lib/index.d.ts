@@ -20,7 +20,7 @@ export type WasmSource =
 
 export type FormaDialect = "pipe" | "forma-pipe" | "a" | "default" | "compact" | "dsl" | "forma-dsl" | "b";
 export type FormaUnit = "m" | "cm" | "mm" | "um" | "in" | "ft";
-export type FormaExportFormat = "glb" | "step" | "stp" | "3mf" | "stl" | "obj" | "svg" | "png";
+export type FormaExportFormat = "glb" | "step" | "stp" | "3mf" | "stl" | "obj" | "usda" | "usdz" | "svg" | "png";
 export type FormaView = "quad" | "front" | "back" | "right" | "left" | "top" | "iso" | "uv" | "uv1";
 export type FormaRenderView = FormaView;
 
@@ -199,9 +199,9 @@ export class FormaSession {
   lint(opts?: { includeRawBox?: boolean }): FormaLintReport;
   /** Copy-on-write snapshot control: `checkpoint`, `rollback`, `undo`, or `reset`. */
   tx(action: "checkpoint" | "rollback" | "undo" | "reset", tag?: string): string;
-  /** Export a part to `.glb`, `.step`, `.3mf`, `.stl`, `.obj`, `.svg`, or `.png` bytes. */
+  /** Export a part to `.glb`, `.step`, `.3mf`, `.stl`, `.obj`, `.usda`, `.usdz`, `.svg`, or `.png` bytes. */
   exportBytes(format: FormaExportFormat, opts?: { part?: string; size?: number; view?: FormaRenderView | string }): Uint8Array;
-  /** Export all named scene parts as bytes (`.glb` default; also `.obj`, `.3mf`, `.stl`, `.step`, `.svg`, `.png`). */
+  /** Export all named scene parts as bytes (`.glb` default; also `.obj`, `.3mf`, `.stl`, `.step`, `.usda`, `.usdz`, `.svg`, `.png`). */
   exportSceneBytes(format?: FormaExportFormat): Uint8Array;
   /** Render a studio PNG preview (`quad|front|back|right|left|top|iso|uv|uv1`) of all named scene parts combined. */
   exportScenePngBytes(size?: number, view?: FormaView | string): Uint8Array;

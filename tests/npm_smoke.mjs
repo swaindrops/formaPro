@@ -65,7 +65,7 @@ section(flange, 0.0)
   assert.throws(() => s.exportSceneBytes("blend"), (error) => {
     const [message, supported] = error.message.split("(supported: ");
     assert.match(message, /unsupported scene export extension '\.blend'/);
-    assert.equal(supported, ".glb, .obj, .stl, .3mf, .step, .stp, .png, .svg)");
+    assert.equal(supported, ".glb, .obj, .stl, .3mf, .step, .stp, .usda, .usdz, .png, .svg)");
     return true;
   });
   assert.ok(s.tx("rollback", "v1").includes("parts=1"));

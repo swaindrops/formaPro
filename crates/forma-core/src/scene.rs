@@ -164,6 +164,8 @@ pub struct Scene {
     last_exported_rev: Option<u64>,
     /// Length unit of model coordinates (default metre); declared/converted by unit-aware exporters.
     pub unit: Unit,
+    /// USD export up axis: `false` = Y-up (default, converted like GLB), `true` = Z-up (native axes).
+    pub usd_up_z: bool,
     pub strict_manifold: bool,
     pub allow_fs_import: bool,
     pub fs_import_root: Option<std::path::PathBuf>,
@@ -195,6 +197,7 @@ impl Scene {
             last_rendered_rev: None,
             last_exported_rev: None,
             unit: Unit::default(),
+            usd_up_z: false,
             strict_manifold: false,
             allow_fs_import: true,
             fs_import_root: None,
@@ -521,6 +524,9 @@ impl Scene {
     /// Export `mesh` (typically from [`Scene::merged_mesh`]) to in-memory bytes by extension,
     /// using this scene's model unit.
     pub fn export_mesh_bytes(&self, mesh: &PolyMesh, ext: &str) -> Result<Vec<u8>, String> {
+        if crate::usd::is_usd_ext(ext) {
+            return crate::usd::export_mesh_usd_bytes(mesh, "forma_mesh", ext, self.unit, self.usd_up_axis());
+        }
         crate::export::export_mesh_bytes_with_unit(mesh, ext, self.unit)
     }
 
@@ -664,10 +670,49 @@ impl Scene {
             "svg" => self
                 .export_blueprint_svg_scene_string()
                 .map(String::into_bytes),
+            e if crate::usd::is_usd_ext(e) => self.export_scene_usd_bytes(e, "scene").map(|(b, _)| b),
             other => Err(SceneError::OpFailed(format!(
-                "unsupported scene export extension '.{other}' (supported: .glb, .obj, .stl, .3mf, .step, .stp, .png, .svg)"
+                "unsupported scene export extension '.{other}' (supported: .glb, .obj, .stl, .3mf, .step, .stp, .usda, .usdz, .png, .svg)"
             ))),
         }
+    }
+
+    /// USD export up axis as `'y'` or `'z'`.
+    pub fn usd_up_axis(&self) -> char {
+        if self.usd_up_z { 'z' } else { 'y' }
+    }
+
+    fn usd_options(&self, ext: &str) -> Result<crate::usd::UsdExportOptions, SceneError> {
+        let format = crate::usd::UsdFormat::from_ext(ext)
+            .ok_or_else(|| SceneError::OpFailed(format!("not a USD extension: '{ext}'")))?;
+        Ok(crate::usd::UsdExportOptions { format, up_axis: self.usd_up_axis(), unit: self.unit })
+    }
+
+    fn usd_scene_parts(&self) -> Result<Vec<crate::usd::UsdPart<'_>>, SceneError> {
+        if self.parts.is_empty() && self.instances.is_empty() {
+            return Err(SceneError::EmptyScene);
+        }
+        Ok(self
+            .placed_nodes()
+            .map(|n| (n.name, n.mesh.as_ref(), Some(n.trs)))
+            .collect())
+    }
+
+    /// Export ALL named parts and instances as a USD scene (`usda`, `usdz`; `usdc`/`usd` not
+    /// yet supported) rooted at `/<root_name>`. Returns `(bytes, warnings)`.
+    pub fn export_scene_usd_bytes(&self, ext: &str, root_name: &str) -> Result<(Vec<u8>, Vec<String>), SceneError> {
+        let opts = self.usd_options(ext)?;
+        let parts = self.usd_scene_parts()?;
+        crate::usd::export_usd_bytes(&parts, root_name, &opts).map_err(SceneError::OpFailed)
+    }
+
+    /// Export ALL named parts and instances as a USD scene file named after its stem
+    /// (`.usda` also writes `<stem>_textures/`). Returns warnings.
+    pub fn export_scene_usd_file(&self, path: &Path) -> Result<Vec<String>, SceneError> {
+        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or_default();
+        let opts = self.usd_options(ext)?;
+        let parts = self.usd_scene_parts()?;
+        crate::usd::export_usd_file(&parts, path, &opts).map_err(SceneError::OpFailed)
     }
 
     /// Export all named scene parts as a multi-part scene file
@@ -700,8 +745,12 @@ impl Scene {
                 std::fs::write(path, &bytes).map_err(|e| SceneError::OpFailed(e.to_string()))?;
                 Ok(bytes.len())
             }
+            e if crate::usd::is_usd_ext(e) => {
+                self.export_scene_usd_file(path)?;
+                Ok(std::fs::metadata(path).map(|m| m.len() as usize).unwrap_or(0))
+            }
             _ => Err(SceneError::OpFailed(format!(
-                "unsupported scene export extension '.{ext}' (supported: .glb, .blend, .obj, .3mf, .stl, .step, .png, .svg)"
+                "unsupported scene export extension '.{ext}' (supported: .glb, .blend, .obj, .3mf, .stl, .step, .usda, .usdz, .png, .svg)"
             ))),
         }
     }
@@ -1395,11 +1444,21 @@ impl Scene {
                 .parts
                 .get(p)
                 .ok_or_else(|| SceneError::UnknownPart(p.to_string(), self.part_list_str()))?;
-            export_mesh_with_name(&entry.mesh, path, self.unit, p).map_err(SceneError::OpFailed)?;
+            if path_is_usd(path) {
+                crate::usd::export_mesh_usd_file(&entry.mesh, p, path, self.unit, self.usd_up_axis())
+                    .map_err(SceneError::OpFailed)?;
+            } else {
+                export_mesh_with_name(&entry.mesh, path, self.unit, p).map_err(SceneError::OpFailed)?;
+            }
             return Ok(entry.inv.clone());
         }
         let mesh = self.merged_scene_mesh()?;
-        export_mesh_with_unit(&mesh, path, self.unit).map_err(SceneError::OpFailed)?;
+        if path_is_usd(path) {
+            crate::usd::export_mesh_usd_file(&mesh, "forma_mesh", path, self.unit, self.usd_up_axis())
+                .map_err(SceneError::OpFailed)?;
+        } else {
+            export_mesh_with_unit(&mesh, path, self.unit).map_err(SceneError::OpFailed)?;
+        }
         Ok(MeshInvariants::compute(&mesh))
     }
 
@@ -1712,6 +1771,10 @@ fn write_png_file(path: &Path, bytes: &[u8]) -> Result<(), SceneError> {
     w.flush().map_err(|e| SceneError::OpFailed(e.to_string()))
 }
 
+fn path_is_usd(path: &Path) -> bool {
+    path.extension().and_then(|s| s.to_str()).is_some_and(crate::usd::is_usd_ext)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1761,4 +1824,3 @@ mod tests {
         );
     }
 }
-
