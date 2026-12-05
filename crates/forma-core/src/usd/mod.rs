@@ -1,13 +1,18 @@
-//! OpenUSD export (`.usda`, `.usdz`; `.usdc` / `.usd` are reserved for the crate codec).
+//! OpenUSD export (`.usda`, `.usdc` / `.usd`, `.usdz`) and the crate reader.
 //!
 //! One data model ([`sdf::Layer`]), built from Forma parts by [`write_map`], serialized by
-//! [`usda_write`] and packaged by [`zip`]. See `docs/usd-design.md`.
+//! [`usda_write`] (text) or [`usdc_write`] (binary crate) and packaged by [`zip`]; crate
+//! files are read back by [`usdc_read`]. See `docs/usd-design.md`.
 //!
 //! Layout rule: a single part passed without a placement (`[(name, mesh, None)]`) becomes
 //! `/<name>`; anything else is a scene rooted at `/<root_name>`.
 
+pub mod intcomp;
+pub mod lz4;
 pub mod sdf;
 pub mod usda_write;
+pub mod usdc_read;
+pub mod usdc_write;
 pub mod write_map;
 pub mod zip;
 
@@ -17,6 +22,8 @@ use crate::units::Unit;
 use std::path::Path;
 
 pub use sdf::{Layer, ListOp, SdfPath, Spec, SpecType, Specifier, Value, Variability};
+pub use usdc_read::read_usdc;
+pub use usdc_write::write_usdc;
 pub use zip::{UsdzArchive, UsdzEntry};
 
 /// USD file flavour.
@@ -72,8 +79,6 @@ fn up_z(opts: &UsdExportOptions) -> Result<bool, String> {
     }
 }
 
-const USDC_PENDING: &str = "usdc writer not yet implemented";
-
 /// One exported part: name, mesh, and its placement (`None` only for single-part layout).
 pub type UsdPart<'a> = (&'a str, &'a PolyMesh, Option<Trs>);
 
@@ -98,9 +103,9 @@ pub fn build_layer(
     write_map::build_layer(parts, root_name, &map_opts)
 }
 
-/// Export to in-memory bytes. `.usda` references textures at `<root_name>_textures/...`
-/// (not written: a warning lists them); `.usdz` embeds them at `textures/...` with the
-/// layer as `<root_name>.usda`. Returns `(bytes, warnings)`.
+/// Export to in-memory bytes. `.usda` / `.usdc` reference textures at
+/// `<root_name>_textures/...` (not written: a warning lists them); `.usdz` embeds them at
+/// `textures/...` with the layer as `<root_name>.usdc`. Returns `(bytes, warnings)`.
 pub fn export_usd_bytes(
     parts: &[(&str, &PolyMesh, Option<Trs>)],
     root_name: &str,
@@ -108,21 +113,20 @@ pub fn export_usd_bytes(
 ) -> Result<(Vec<u8>, Vec<String>), String> {
     let stem = stem_name(root_name);
     match opts.format {
-        UsdFormat::Usdc => Err(USDC_PENDING.into()),
-        UsdFormat::Usda => {
+        UsdFormat::Usda | UsdFormat::Usdc => {
             let mapped = build_layer(parts, root_name, opts, &format!("{stem}_textures"))?;
-            let text = usda_write::write_usda(&mapped.layer)?;
+            let (bytes, ext) = layer_bytes(&mapped.layer, opts.format)?;
             let mut warnings = mapped.warnings;
             if !mapped.textures.is_empty() {
                 let list: Vec<&str> = mapped.textures.iter().map(|(p, _)| p.as_str()).collect();
-                warnings.push(format!("textures not written (byte-only .usda export): {}", list.join(", ")));
+                warnings.push(format!("textures not written (byte-only .{ext} export): {}", list.join(", ")));
             }
-            Ok((text.into_bytes(), warnings))
+            Ok((bytes, warnings))
         }
         UsdFormat::Usdz => {
             let mapped = build_layer(parts, root_name, opts, "textures")?;
-            let text = usda_write::write_usda(&mapped.layer)?;
-            let mut entries: Vec<(String, &[u8])> = vec![(format!("{stem}.usda"), text.as_bytes())];
+            let layer = usdc_write::write_usdc(&mapped.layer)?;
+            let mut entries: Vec<(String, &[u8])> = vec![(format!("{stem}.usdc"), layer.as_slice())];
             for (p, bytes) in &mapped.textures {
                 entries.push((p.clone(), bytes.bytes.as_slice()));
             }
@@ -131,8 +135,16 @@ pub fn export_usd_bytes(
     }
 }
 
+/// Serialize a layer as text (`Usda`) or crate (`Usdc`); returns the bytes and extension.
+fn layer_bytes(layer: &Layer, format: UsdFormat) -> Result<(Vec<u8>, &'static str), String> {
+    match format {
+        UsdFormat::Usdc => Ok((usdc_write::write_usdc(layer)?, "usdc")),
+        _ => Ok((usda_write::write_usda(layer)?.into_bytes(), "usda")),
+    }
+}
+
 /// Export to `path` (format from `opts.format`). The scene root is named after the file
-/// stem. `.usda` writes referenced images to `<stem>_textures/` beside the file.
+/// stem. `.usda` / `.usdc` write referenced images to `<stem>_textures/` beside the file.
 pub fn export_usd_file(
     parts: &[(&str, &PolyMesh, Option<Trs>)],
     path: &Path,
@@ -140,16 +152,15 @@ pub fn export_usd_file(
 ) -> Result<Vec<String>, String> {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("scene").to_string();
     match opts.format {
-        UsdFormat::Usdc => Err(USDC_PENDING.into()),
         UsdFormat::Usdz => {
             let (bytes, warnings) = export_usd_bytes(parts, &stem, opts)?;
             std::fs::write(path, bytes).map_err(|e| format!("write {}: {e}", path.display()))?;
             Ok(warnings)
         }
-        UsdFormat::Usda => {
+        UsdFormat::Usda | UsdFormat::Usdc => {
             let dir_name = format!("{}_textures", stem_name(&stem));
             let mapped = build_layer(parts, &stem, opts, &dir_name)?;
-            let text = usda_write::write_usda(&mapped.layer)?;
+            let (text, _) = layer_bytes(&mapped.layer, opts.format)?;
             std::fs::write(path, text).map_err(|e| format!("write {}: {e}", path.display()))?;
             if !mapped.textures.is_empty() {
                 let base = path.parent().unwrap_or_else(|| Path::new(""));
@@ -197,12 +208,11 @@ pub fn export_mesh_usd_file(mesh: &PolyMesh, name: &str, path: &Path, unit: Unit
     let opts = UsdExportOptions { format, up_axis, unit };
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or(name).to_string();
     match format {
-        UsdFormat::Usdc => Err(USDC_PENDING.into()),
         UsdFormat::Usdz => {
             let (bytes, warnings) = export_usd_bytes(&[(name, mesh, None)], &stem, &opts)?;
             std::fs::write(path, bytes).map_err(|e| format!("write {}: {e}", path.display()))?;
             Ok(warnings)
         }
-        UsdFormat::Usda => export_usd_file(&[(name, mesh, None)], path, &opts),
+        UsdFormat::Usda | UsdFormat::Usdc => export_usd_file(&[(name, mesh, None)], path, &opts),
     }
 }
