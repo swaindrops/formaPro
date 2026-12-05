@@ -512,3 +512,42 @@ fn glb_external_uri_resolves_against_an_empty_base_dir() {
         assert_eq!(tex.image.hash, forma_core::image::fnv1a64(&jpg));
     }
 }
+
+/// OBJ has one UV channel. A material whose maps all sample UV set 1 (a lightmap-style bake)
+/// must get that set as `vt`, not set 0 or a box projection.
+#[test]
+fn obj_writes_the_uv_set_the_material_samples() {
+    let mut m = uv_box();
+    for f in &mut m.faces {
+        f.uvs1 = vec![[0.125, 0.25]; f.verts.len()];
+    }
+    let mut t = TextureRef::new(image("bake.png", 8));
+    t.tex_coord = 1;
+    m.assign_material(Material { base_color_tex: Some(t), ..Default::default() }, None);
+    let vts = |mesh: &PolyMesh| -> Vec<String> {
+        let obj = String::from_utf8(write_obj_bytes(mesh).expect("obj")).expect("utf8");
+        obj.lines().filter(|l| l.starts_with("vt ")).map(str::to_owned).collect()
+    };
+    let got = vts(&m);
+    assert_eq!(got.len(), 24);
+    assert!(got.iter().all(|l| l == "vt 0.125000 0.750000"), "{got:?}");
+
+    // Only set 1 present at all: still set 1, never a box projection.
+    for f in &mut m.faces {
+        f.uvs.clear();
+    }
+    assert!(vts(&m).iter().all(|l| l == "vt 0.125000 0.750000"));
+
+    // A material that samples set 0 (or both) keeps set 0.
+    let mut both = uv_box();
+    for f in &mut both.faces {
+        f.uvs1 = vec![[0.125, 0.25]; f.verts.len()];
+    }
+    let mut ao = TextureRef::new(image("ao.png", 8));
+    ao.tex_coord = 1;
+    both.assign_material(
+        Material { base_color_tex: Some(TextureRef::new(image("a.png", 8))), occlusion_tex: Some(ao), ..Default::default() },
+        None,
+    );
+    assert!(vts(&both).iter().all(|l| l != "vt 0.125000 0.750000"));
+}
