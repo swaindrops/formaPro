@@ -364,6 +364,31 @@ impl Scene {
         Ok(parts)
     }
 
+    /// Read an encoded PNG/JPEG for a material texture slot from attached in-memory assets
+    /// or (if `allow_fs_import`) from disk, through the same filesystem guard as `load()`.
+    pub fn load_image(&self, path_or_key: &str) -> Result<crate::mesh::ImageRef, String> {
+        let ext_ok = Path::new(path_or_key)
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg"));
+        let bytes = if let Some(bytes) = self.assets.get(path_or_key) {
+            bytes.clone()
+        } else {
+            if !ext_ok {
+                return Err(format!("image '{path_or_key}' must be a .png, .jpg or .jpeg file"));
+            }
+            use std::io::Read;
+            let path = self.resolve_import_path(path_or_key)?;
+            let file = std::fs::File::open(&path).map_err(|e| format!("read {path_or_key}: {e}"))?;
+            let mut bytes = Vec::new();
+            file.take(crate::image::MAX_IMAGE_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| format!("read {path_or_key}: {e}"))?;
+            bytes
+        };
+        crate::mesh::ImageRef::from_bytes(path_or_key, bytes)
+    }
+
     /// Load a mesh from attached in-memory assets or (if `allow_fs_import`) from disk.
     pub fn load_asset_mesh(&self, path_or_key: &str) -> Result<PolyMesh, String> {
         self.load_asset_mesh_with_opts(path_or_key, None)
@@ -652,7 +677,15 @@ impl Scene {
                 let len = std::fs::metadata(path).map(|m| m.len() as usize).unwrap_or(0);
                 Ok(len)
             }
-            "glb" | "obj" | "3mf" | "stl" | "step" | "stp" | "png" | "svg" => {
+            "obj" => {
+                let meshes = self.collect_scene_meshes()?;
+                let refs: Vec<(&str, &PolyMesh)> = meshes
+                    .iter()
+                    .map(|(n, m)| (n.as_str(), m.as_ref()))
+                    .collect();
+                crate::export::write_scene_obj(&refs, path).map_err(SceneError::OpFailed)
+            }
+            "glb" | "3mf" | "stl" | "step" | "stp" | "png" | "svg" => {
                 let bytes = self.export_scene_bytes(&ext)?;
                 std::fs::write(path, &bytes).map_err(|e| SceneError::OpFailed(e.to_string()))?;
                 Ok(bytes.len())

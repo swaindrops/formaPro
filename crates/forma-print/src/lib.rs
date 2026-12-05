@@ -71,11 +71,9 @@ pub enum PrintError {
 
 pub type Result<T> = std::result::Result<T, PrintError>;
 
+// `PolyMesh` and `Scene` are now within clippy's `large_enum_variant` threshold of each other
+// (PolyMesh gained `uv_recipe`), so the former `#[expect]` would be unfulfilled.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "public API enum with two distinct input representations; boxing would be a breaking change"
-)]
 pub enum LoadedGeometry {
     Mesh(PolyMesh),
     Scene(Scene),

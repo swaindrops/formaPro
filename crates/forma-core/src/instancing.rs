@@ -394,6 +394,18 @@ fn compute_mesh_signature(mesh: &PolyMesh) -> MeshSignature {
         mat_hash = fnv_mix(mat_hash, m.transmission.to_bits() as u64);
         mat_hash = fnv_mix(mat_hash, m.ior.to_bits() as u64);
         mat_hash = fnv_mix(mat_hash, m.double_sided as u64);
+        if m.is_textured() {
+            // Debug of a TextureRef carries the image hash, never the bytes.
+            let key = format!("{:?}:{}:{}", m.texture_slots(), m.normal_scale, m.occlusion_strength);
+            for b in key.bytes() {
+                mat_hash = fnv_mix(mat_hash, b as u64);
+            }
+        }
+    }
+    if !mesh.uv_recipe.is_empty() {
+        for b in format!("{:?}", mesh.uv_recipe).bytes() {
+            mat_hash = fnv_mix(mat_hash, b as u64);
+        }
     }
 
     let mut topo_uv_hash = FNV_OFFSET;
@@ -409,6 +421,15 @@ fn compute_mesh_signature(mesh: &PolyMesh) -> MeshSignature {
             let vq = (uv[1] * 1e4).round() as i64 as u64;
             topo_uv_hash = fnv_mix(topo_uv_hash, uq);
             topo_uv_hash = fnv_mix(topo_uv_hash, vq);
+        }
+        if !f.uvs1.is_empty() {
+            topo_uv_hash = fnv_mix(topo_uv_hash, 0x5531 ^ f.uvs1.len() as u64);
+            for uv in &f.uvs1 {
+                let uq = (uv[0] * 1e4).round() as i64 as u64;
+                let vq = (uv[1] * 1e4).round() as i64 as u64;
+                topo_uv_hash = fnv_mix(topo_uv_hash, uq);
+                topo_uv_hash = fnv_mix(topo_uv_hash, vq);
+            }
         }
     }
 

@@ -140,7 +140,7 @@ pub extern "C" fn forma_spec(dialect: u32, gbnf: u32) -> u32 {
     STATE.with(|st| st.borrow_mut().set_ok_str(text))
 }
 
-/// Return progressive on-demand domain spec for `topic` (`deform|curves|uv|remesh|scene`).
+/// Return progressive on-demand domain spec for `topic` (`deform|curves|uv|remesh|scene|texture`).
 ///
 /// # Safety
 ///
@@ -211,7 +211,8 @@ pub extern "C" fn forma_session_free(id: u32) {
     });
 }
 
-/// Attach an in-memory binary asset (`.glb`, `.obj`, `.stl`) so `load("name")` works inside WASM.
+/// Attach an in-memory binary asset (`.glb`, `.obj`, `.stl`, or a `.png`/`.jpg` texture) so
+/// `load("name")` and `mat(base="name", ...)` work inside WASM.
 ///
 /// # Safety
 ///
