@@ -687,7 +687,7 @@ impl<'a> Parser<'a> {
             if !(t.offset.iter().chain(t.scale.iter()).all(|x| x.is_finite()) && t.rotation.is_finite()) {
                 return Err(format!("{ctx}: tile/offset/rotate must be finite"));
             }
-            if t.scale.iter().any(|s| *s == 0.0) {
+            if t.scale.contains(&0.0) {
                 return Err(format!("{ctx}: tile must be non-zero"));
             }
             Some(t)

@@ -162,7 +162,8 @@ Operators, all accepting `faces=<selector>` and `set=0|1`:
   every `uv_*` op refills lost faces before running. Export/render read `uv_ready_mesh()`.
 - Natural UVs (export/render only, never recorded): textured faces still without UVs get a
   projection by face tag: `side|bore|profile|loft|thread` tube about the patch's dominant axis
-  (square texels), `surface` sphere, `tube|sweep` follow-quads, anything else box (1 per unit).
+  (square texels), `surface` sphere, `tube|sweep` follow-quads, anything else box (one repeat across the part's largest
+  bounding-box dimension).
 
 ## Phase 3: textured preview (`render.rs`)
 
@@ -197,3 +198,46 @@ Library + `forma-tex` binary, modeled on `forma-print`.
   image (Blender Box Blend), ambient occlusion by ray casting, high-to-low normal map,
   ORM packing.
 - Writes PNGs, assigns them to the part's material, and exports GLB.
+
+## Known limitations
+
+Found or confirmed during the review pass; none is a spec violation.
+
+- **Tangents ignore the normal map's texture transform.** `TANGENT` (and the baker's frame) is
+  built from the stored UVs. A `rotate=` or a negative `tile=` on a material with `normal=`
+  turns the sampled normal map but not the tangent frame, so lighting from that map is rotated
+  or mirrored relative to the surface. Use `uv_transform(...)` instead (it rewrites the UVs the
+  tangents are built from) when a normal map needs rotating or mirroring. Plain positive
+  `tile=` and `offset=` are unaffected.
+- **OBJ + MTL carries less than GLB.** MTL has no rotation option, so `rotate=` is dropped
+  (`-o`/`-s` are exact only when rotation is 0); mirror wrap is written as repeat; there is
+  one UV channel, which carries set 0 unless a face's material samples only set 1 (a material
+  that mixes both sets gets set 0 for every map).
+- **Recorded projections replay in the part's current world frame.** `uv_*` ops are recorded
+  with world-space parameters. `move`/`rot`/`scale` keep the UVs of existing faces, but faces
+  rebuilt by a later boolean or bevel are re-projected at the part's new position, so they can
+  be offset or turned against the faces that kept their UVs. Project after placing the part,
+  or repeat the `uv_*` op after the last geometry edit. `fit=true` likewise uses the bounding
+  box at replay time.
+- **Recipe scoping across booleans.** Face lineage ids are unique per mesh only. The pipeline
+  renumbers the tool before `add`/`cut`/`intersect` when a recipe is present and narrows `All`
+  projections to their own operand on `add`, so `faces=<selector>` recipes no longer leak onto
+  the other operand. Still open: `Tag` filters match by tag name on both operands; a `cut`
+  keeps giving the part's unscoped (`All`) projection to the hole faces (intended); coplanar
+  faces merged by a union take one operand's lineage; kernel calls outside the pipeline
+  (`boolean_op` directly) do not renumber.
+- **`uv_transform` on natural UVs.** The op materializes natural UVs for textured faces. After
+  a later boolean, rebuilt faces get natural UVs computed from the rebuilt patch (then the
+  recorded transform); tube patches can differ slightly from the original patch layout.
+- **UV layout view of off-origin parts.** Natural box UVs are measured from the world origin,
+  so a textured part far from the origin shows its charts far from the unit square and the
+  `uv` view zooms out to fit them.
+- **Preview** shows base color and emissive maps only (no normal, metallic-roughness or
+  occlusion shading) and does not decode progressive JPEG (gray checker stand-in).
+- **forma-tex procedurals are evaluated in world coordinates** of the evaluated script, so
+  moving or rotating a part changes where the pattern falls on it. Bake before placing the
+  part, or keep the part at its bake position. A `space=local` option is not implemented.
+- **forma-tex PNG size.** The shared encoder uses the Sub filter and fixed-Huffman deflate.
+  Opaque maps are written as RGB, but noisy maps still compress poorly (roughly 1 to 2 bytes
+  per texel); re-compress with an external optimizer if size matters.
+

@@ -111,7 +111,7 @@ fn mutated_textured_glb_never_panics() {
             // and accessor paths are reached with hostile indices and numbers.
             let at = 20 + rng.below(json_len);
             let c = bytes[at];
-            bytes[at] = if c.is_ascii_digit() { b"0123456789"[rng.below(10)] } else { [b'9', b'-', b'0', b' ', b'e'][rng.below(5)] };
+            bytes[at] = if c.is_ascii_digit() { b"0123456789"[rng.below(10)] } else { b"9-0 e"[rng.below(5)] };
         } else {
             bytes = mutate(&mut rng, &bytes);
         }
