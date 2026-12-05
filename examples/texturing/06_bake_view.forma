@@ -1,0 +1,4 @@
+# Loads the two GLBs written by forma-tex (run the bake commands in README.md first)
+# and previews their baked base color maps.
+wall = load("baked/wall.glb")
+stump = load("baked/stump.glb")

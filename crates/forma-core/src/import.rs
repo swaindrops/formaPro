@@ -549,7 +549,10 @@ impl GltfTexCtx<'_> {
                 if !safe {
                     return None;
                 }
-                let base = std::fs::canonicalize(self.base_dir?).ok()?;
+                // `Path::new("model.glb").parent()` is the empty path: that is the working directory.
+                let base_dir = self.base_dir?;
+                let base_dir = if base_dir.as_os_str().is_empty() { Path::new(".") } else { base_dir };
+                let base = std::fs::canonicalize(base_dir).ok()?;
                 let full = std::fs::canonicalize(base.join(rel_path)).ok()?;
                 if !full.starts_with(&base) {
                     return None; // symlink escaping the source directory
@@ -586,18 +589,19 @@ impl GltfTexCtx<'_> {
             t.filter = sampler.get("magFilter").and_then(Value::as_u64).map_or(Filter::Linear, Filter::from_gltf_code);
         }
         if let Some(x) = info.get("extensions").and_then(|e| e.get("KHR_texture_transform")) {
+            // Values beyond the f32 range would become infinite: fall back to the default.
+            let num = |v: Option<&Value>, d: f32| -> f32 {
+                v.and_then(Value::as_f64).map(|n| n as f32).filter(|n| n.is_finite()).unwrap_or(d)
+            };
             let pair = |key: &str, d: f32| -> [f32; 2] {
                 x.get(key)
                     .and_then(Value::as_array)
                     .filter(|a| a.len() == 2)
-                    .map_or([d, d], |a| [
-                        a[0].as_f64().unwrap_or(f64::from(d)) as f32,
-                        a[1].as_f64().unwrap_or(f64::from(d)) as f32,
-                    ])
+                    .map_or([d, d], |a| [num(a.first(), d), num(a.get(1), d)])
             };
             t.transform = Some(TexTransform {
                 offset: pair("offset", 0.0),
-                rotation: x.get("rotation").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                rotation: num(x.get("rotation"), 0.0),
                 scale: pair("scale", 1.0),
             });
             if let Some(tc) = json_usize(x.get("texCoord")) {
@@ -668,7 +672,12 @@ fn parse_gltf_material(mval: &Value, tex: &mut GltfTexCtx<'_>) -> Material {
         base_color_tex: tex.texture_ref(pbr.and_then(|p| p.get("baseColorTexture"))),
         metallic_roughness_tex: tex.texture_ref(pbr.and_then(|p| p.get("metallicRoughnessTexture"))),
         normal_tex: tex.texture_ref(normal_info),
-        normal_scale: normal_info.and_then(|n| n.get("scale")).and_then(Value::as_f64).unwrap_or(1.0) as f32,
+        normal_scale: normal_info
+            .and_then(|n| n.get("scale"))
+            .and_then(Value::as_f64)
+            .map(|s| s as f32)
+            .filter(|s| s.is_finite())
+            .unwrap_or(1.0),
         occlusion_tex: tex.texture_ref(occ_info),
         occlusion_strength: occ_info.and_then(|n| n.get("strength")).and_then(Value::as_f64).unwrap_or(1.0) as f32,
         emissive_tex: tex.texture_ref(mval.get("emissiveTexture")),

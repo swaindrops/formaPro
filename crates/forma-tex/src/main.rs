@@ -37,8 +37,8 @@ USAGE:
 
 OPTIONS:
   --part <name>             Part to bake (required)
-  --uv-set 0|1              UV set to bake into (default 0; a part without UVs is unwrapped into set 0,
-                            set 1 must already exist)
+  --uv-set 0|1              UV set to bake into (default 0; a part without UVs in that set is
+                            unwrapped: LSCM for set 0, lightmap for set 1)
   --size <n> | <w>x<h>      Texture size in texels (default 1024)
   --margin <px>             Island margin, extends chart borders (default 8)
   --base \"<expr>\"           Procedural base color (sRGB)

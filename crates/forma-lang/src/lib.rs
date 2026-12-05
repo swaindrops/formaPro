@@ -174,7 +174,7 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
             "Forma-Pipe // Image Textures (glTF slots; paths resolve like load(), or uploaded asset keys):\n\
              - `mat(name, base=\"albedo.png\", mr=, orm=, normal=, normal_scale=1, ao=, ao_strength=1, emissive_map=)` — PNG/JPEG maps; mr: G=roughness B=metallic; orm= sets mr+ao from one image\n\
              - shared by that call's maps: `tile=(u,v)|s offset=(u,v) rotate=deg` (KHR_texture_transform), `wrap=\"repeat|clamp|mirror\"`, `filter=\"linear|nearest\"`, `uv=0|1` (UV set)\n\
-             - maps multiply factors; unset color/metallic/roughness/emissive default to 1 when a map drives them. Faces without UVs get natural UVs by tag (side/bore/profile/loft/thread: tube, surface: sphere, tube/sweep: quads, else box, 1 repeat per unit); `uv_*` projections (topic uv) or `unwrap()` for control\n\
+             - maps multiply factors; unset color/metallic/roughness/emissive default to 1 when a map drives them. Faces without UVs get natural UVs by tag (side/bore/profile/loft/thread: tube, surface: sphere, tube/sweep: quads, else box, 1 repeat across the part's largest dimension); `uv_*` projections (topic uv) or `unwrap()` for control\n\
              - export: `.glb`/`.usdz` embed images; `.obj` to a path also writes `<stem>.mtl` + images, `.usda` writes `<stem>_textures/`\n\
              - preview: `.png` shows base/emissive maps; view `uv`|`uv1` draws the UV layout (overlaps magenta)"
         ),

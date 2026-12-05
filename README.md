@@ -26,6 +26,7 @@ Forma replaces headless Blender's 3D mesh modeling, boolean, and studio-preview 
 - **Spatial Constraints, Feature Queries & Deterministic Craftsmanship Lint:** Relational placement (`| on(base)`, `| align(axis, min|center|max, val)`), BVH-accelerated 3D `clearance(a, b)`, 2D `section(part, z)` loop/area queries, deterministic `features(part)` geometric fact extraction (planes, bores/bosses, symmetry, `min`/`p01`/`med` wall thickness — cached lazily per part and available via `forma inspect <mesh>` or MCP `inspect(part=...)`), Euler genus (`g`) diagnostics, and `forma lint` / `--critique` / MCP `inspect({ lint: true })` (zero-ML-weight craftsmanship checks + pairwise assembly contact graph: `INTERSECTING`, `CONTACT`, `NEAR_GAP`, `DISJOINT`; emits 0 extra tokens on clean builds).
 - **Zero-GPU Rendering & Blueprints:** Built-in 4-view (`quad`) or single-view (`front|back|right|left|top|iso`) studio PNG renderer with branchless SSAO-lite + depth silhouettes + L1-streaming pure-Rust Deflate compression (`~20–75 KB` PNG in ~2.8 ms), plus dimensioned 1200×900 vector SVG technical blueprints (`forma draw`).
 - **Universal Import, Decimation & Export:** Pure-Rust `.glb` (glTF 2.0 Y-up), `.obj`, and `.stl` importers (`load("item.glb")`), topology-preserving QEM mesh decimation (`| decimate(0.5)`), native `.glb` (PBR + LSCM/triplanar UVs), faceted ISO 10303-21 `.step` (watertight planar-face solid; no analytic cylinders/NURBS), `.3mf`, `.stl`, `.obj`, `.svg`, `.png`, and `.blend` (via optional Blender bridge). Declare your model unit with `units("mm")` (or `forma eval --unit mm`; default metres) and `.3mf`/`.step` carry it, `.glb` is scaled to metres.
+- **Texture Mapping:** Image textures on `mat()` (`base=`, `orm=`, `normal=`, `emissive_map=`, `tile=`, `wrap=`), Blender-style projections (`uv_box`, `uv_planar`, `uv_tube`, `uv_sphere`, `uv_quads`, `uv_transform`), `unwrap` with seams and texel density, a `lightmap` and shared `atlas` on a second UV set, glTF `KHR_texture_transform` / `TEXCOORD_1` / `TANGENT` export, `.obj` + `.mtl` export, textured PNG previews with `--view uv|uv1` layout views, and an opt-in `forma-tex` baker (procedurals, AO, box blend, high-to-low normals). Untextured scripts export byte-identical files. See [`docs/texturing.md`](docs/texturing.md).
 - **Optional Headless Server (`forma-server`):** Separate opt-in HTTP/1.1 worker crate (`cargo build --release -p forma-server`, compact static binary, `< 5 MB` scratch `Dockerfile`) with zero impact on the core `forma` CLI, `forma-mcp`, or `forma-3d` npm/WASM bundle.
 
 ---
@@ -109,6 +110,16 @@ forma lint --json script.forma                            # Layer A geometric li
 forma render --out preview.png script.forma               # 4-view studio PNG (~2.8 ms, zero GPU)
 forma draw --out blueprint.svg script.forma               # dimensioned vector engineering blueprint
 ```
+
+### Texture mapping
+
+```bash
+cd examples/texturing
+forma render --view quad --out crate.png 01_crate.forma   # box with textures/crate.png, tile=2
+forma eval --out crate.glb 01_crate.forma                 # GLB embeds the PNG
+```
+
+The guide is [`docs/texturing.md`](docs/texturing.md); runnable examples (bottle label, planet, lightmap + baked AO, atlas, procedural bakes) are in [`examples/texturing/`](examples/texturing/README.md). Spec text: `forma spec --topic texture` and `--topic uv`.
 
 ---
 

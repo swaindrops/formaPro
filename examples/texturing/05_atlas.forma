@@ -1,0 +1,7 @@
+# Two parts share one atlas on UV set 1, at equal texel density.
+# One painted image then serves both parts (set 1, uv=1). Set 0 is untouched.
+a = box(1, 1, 1) | move(-0.9, 0, 0.5)
+b = cyl(0.4, 1.6, z0=0) | move(0.9, 0, 0)
+atlas(parts=[a, b], set=1, res=512, pad=4)
+a = a | mat("atlas_a", base="textures/atlas_paint.png", uv=1)
+b = b | mat("atlas_b", base="textures/atlas_paint.png", uv=1)

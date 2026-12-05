@@ -109,8 +109,10 @@ impl BakeOutput {
     }
 }
 
-/// Make sure `mesh` has UVs in `uv_set`, unwrapping into set 0 when it has none.
-/// Returns `true` when an unwrap ran. `margin` and `size` (texels) set the chart spacing.
+/// Make sure `mesh` has UVs in `uv_set`, unwrapping when it has none: an LSCM unwrap for
+/// set 0, a non-overlapping lightmap unwrap (`forma_core::uv::lightmap_unwrap`, which leaves
+/// set 0 alone) for set 1. Returns `true` when an unwrap ran. `margin` and `size` (texels)
+/// set the chart spacing.
 pub fn ensure_uvs(mesh: &mut PolyMesh, uv_set: u8, margin: u32, size: u32) -> Result<bool, String> {
     if uv_set > 1 {
         return Err(format!("uv set must be 0 or 1, got {uv_set}"));
@@ -119,15 +121,16 @@ pub fn ensure_uvs(mesh: &mut PolyMesh, uv_set: u8, margin: u32, size: u32) -> Re
         return Ok(false);
     }
     if uv_set == 1 {
-        return Err("the part has no UVs in set 1; create them in the script first \
-                    (the automatic unwrap only fills set 0)"
-            .into());
+        // Dilation grows each chart by `margin` texels, so keep twice that between charts.
+        let pad_px = f64::from(margin.max(1)) * 2.0;
+        forma_core::uv::lightmap_unwrap(mesh, size.max(1), pad_px).map_err(|e| format!("lightmap unwrap failed: {e}"))?;
+    } else {
+        // Leave room between charts for the island margin on both sides.
+        let chart_margin = (margin as f32 / size.max(1) as f32).clamp(0.002, 0.05);
+        forma_core::uv::unwrap_lscm(mesh, 45.0, chart_margin).map_err(|e| format!("unwrap failed: {e}"))?;
     }
-    // Leave room between charts for the island margin on both sides.
-    let chart_margin = (margin as f32 / size.max(1) as f32).clamp(0.002, 0.05);
-    forma_core::uv::unwrap_lscm(mesh, 45.0, chart_margin).map_err(|e| format!("unwrap failed: {e}"))?;
-    if core_bridge::faces_with_uvs(mesh, 0) == 0 {
-        return Err("unwrap produced no UVs for this part".into());
+    if core_bridge::faces_with_uvs(mesh, uv_set) == 0 {
+        return Err(format!("unwrap produced no UVs in set {uv_set} for this part"));
     }
     Ok(true)
 }

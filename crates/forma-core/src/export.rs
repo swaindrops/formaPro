@@ -164,12 +164,14 @@ impl GltfTextureTable {
             info["texCoord"] = serde_json::json!(1);
         }
         if let Some(x) = &t.transform {
+            // Non-finite numbers serialize as JSON `null`, which is not valid glTF.
+            let fin = |v: f32, d: f32| if v.is_finite() { v } else { d };
             used_extensions.insert("KHR_texture_transform");
             info["extensions"] = serde_json::json!({
                 "KHR_texture_transform": {
-                    "offset": x.offset,
-                    "rotation": x.rotation,
-                    "scale": x.scale
+                    "offset": [fin(x.offset[0], 0.0), fin(x.offset[1], 0.0)],
+                    "rotation": fin(x.rotation, 0.0),
+                    "scale": [fin(x.scale[0], 1.0), fin(x.scale[1], 1.0)]
                 }
             });
         }
@@ -238,11 +240,12 @@ fn add_gltf_texture_slots(
         obj["pbrMetallicRoughness"]["metallicRoughnessTexture"] = info;
     }
     if let Some(mut info) = mat.normal_tex.as_ref().and_then(|t| table.texture_info(t, used)) {
-        info["scale"] = serde_json::json!(mat.normal_scale);
+        info["scale"] = serde_json::json!(if mat.normal_scale.is_finite() { mat.normal_scale } else { 1.0 });
         obj["normalTexture"] = info;
     }
     if let Some(mut info) = mat.occlusion_tex.as_ref().and_then(|t| table.texture_info(t, used)) {
-        info["strength"] = serde_json::json!(mat.occlusion_strength);
+        // glTF requires 0..=1; NaN falls back to full strength.
+        info["strength"] = serde_json::json!(if mat.occlusion_strength.is_nan() { 1.0 } else { mat.occlusion_strength.clamp(0.0, 1.0) });
         obj["occlusionTexture"] = info;
     }
     if let Some(info) = mat.emissive_tex.as_ref().and_then(|t| table.texture_info(t, used)) {
@@ -1369,22 +1372,22 @@ fn write_named_glb(
     w.flush().map_err(|e| e.to_string())
 }
 
-/// Per-corner OBJ texture coordinates for face `fi` in glTF convention: stored set-0 UVs,
-/// or the box-projection fallback when the face's material is textured but has no UVs.
+/// Per-corner OBJ texture coordinates for face `fi` in glTF convention. OBJ has a single UV
+/// channel: it carries UV set 0, except for faces whose material samples only set 1 (e.g. maps
+/// baked into a lightmap set), which write set 1 so the MTL maps line up. A textured face
+/// without UVs in that set falls back to the box projection.
 fn obj_face_uvs(mesh: &PolyMesh, fi: usize) -> Option<Vec<[f32; 2]>> {
     let f = &mesh.faces[fi];
-    if !f.uvs.is_empty() && f.uvs.len() == f.verts.len() {
-        return Some(f.uvs.iter().map(|u| [
+    let mat = mesh.materials.get(f.mat_id as usize).or_else(|| mesh.materials.last());
+    let set1_only = mat.is_some_and(|m| m.uses_uv_set(1) && !m.uses_uv_set(0));
+    let stored = if set1_only { &f.uvs1 } else { &f.uvs };
+    if !stored.is_empty() && stored.len() == f.verts.len() {
+        return Some(stored.iter().map(|u| [
             if u[0].is_finite() { u[0] } else { 0.0 },
             if u[1].is_finite() { u[1] } else { 0.0 },
         ]).collect());
     }
-    let textured = mesh
-        .materials
-        .get(f.mat_id as usize)
-        .or_else(|| mesh.materials.last())
-        .is_some_and(Material::is_textured);
-    if !textured {
+    if !mat.is_some_and(Material::is_textured) {
         return None;
     }
     let n = mesh.face_normal(fi);

@@ -202,9 +202,10 @@ fn transform_scale_rotate_translate() {
     let n = project_uvs(&mut m, &UvOp::Transform { tile: [2.0, 3.0], offset: [0.5, 0.25], rotate: 90.0, set: 0, faces: UvFaces::All }, &all)
         .expect("transform");
     assert_eq!(n, 6);
-    // (1,0) * (2,3) = (2,0); rotate 90 -> (0,2); + offset -> (0.5, 2.25)
+    // (1,0) * (2,3) = (2,0); rotate 90 with the KHR_texture_transform matrix
+    // (u' = c*u + s*v, v' = -s*u + c*v) -> (0,-2); + offset -> (0.5, -1.75)
     for f in &m.faces {
-        assert!(close(f.uvs[0], [0.5, 2.25]), "{:?}", f.uvs[0]);
+        assert!(close(f.uvs[0], [0.5, -1.75]), "{:?}", f.uvs[0]);
     }
     // Faces without UVs are skipped; set 1 is untouched.
     let mut e = make_box(1.0, 1.0, 1.0, 1);
