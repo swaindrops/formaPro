@@ -662,6 +662,40 @@ impl PolyMesh {
         }
     }
 
+    /// Largest face lineage id in use (0 for a mesh without faces).
+    pub fn max_face_lineage(&self) -> LineageId {
+        self.faces.iter().map(|f| f.lineage).max().unwrap_or(0)
+    }
+
+    /// Renumber face lineage ids (and this mesh's `UvFaces::Lineage` recipe filters) to
+    /// `id + floor`, so they cannot collide with ids `<= floor` of another mesh.
+    ///
+    /// Lineage ids are only unique within one mesh (every primitive numbers from 1). A boolean
+    /// keeps both operands' ids, so a recorded `UvFaces::Lineage` filter of one operand would
+    /// otherwise also match faces that came from the other. Returns `false` (mesh unchanged)
+    /// if the ids would overflow.
+    pub fn shift_lineage_above(&mut self, floor: LineageId) -> bool {
+        if floor == 0 {
+            return true;
+        }
+        let top = self.max_face_lineage().max(self.next_lineage);
+        if top.checked_add(floor).is_none() {
+            return false;
+        }
+        for f in &mut self.faces {
+            f.lineage += floor;
+        }
+        self.next_lineage += floor;
+        for op in &mut self.uv_recipe {
+            if let UvFaces::Lineage(ids) = op.faces_mut() {
+                for id in ids.iter_mut() {
+                    *id = id.saturating_add(floor);
+                }
+            }
+        }
+        true
+    }
+
     pub fn alloc_lineage(&mut self) -> LineageId {
         let id = self.next_lineage;
         self.next_lineage += 1;

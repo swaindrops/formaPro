@@ -2229,9 +2229,40 @@ impl<'a> Parser<'a> {
                     "intersect" => BoolOp::Intersect,
                     _ => BoolOp::Difference,
                 };
-                let other_mesh = pos.first().or_else(|| kw.get("other")).ok_or(format!("{ctx}: missing operand"))?.as_mesh(&ctx)?;
+                let mut other_mesh = pos.first().or_else(|| kw.get("other")).ok_or(format!("{ctx}: missing operand"))?.as_mesh(&ctx)?;
+                // Lineage ids are per mesh (both operands number from 1) and the boolean keeps
+                // both, so a recorded `faces=<selector>` projection of one operand would also
+                // re-apply to the other's faces. Renumber the tool above the part's ids first.
+                let lineage_scoped = |m: &PolyMesh| m.uv_recipe.iter().any(|op| matches!(op.faces(), forma_core::UvFaces::Lineage(_)));
+                if lineage_scoped(&mesh) || (kind == BoolOp::Union && !other_mesh.uv_recipe.is_empty()) {
+                    other_mesh.shift_lineage_above(mesh.max_face_lineage());
+                }
                 // Union keeps the tool's recorded projections too (cut/intersect only keep the part's).
-                let other_recipe = if kind == BoolOp::Union { other_mesh.uv_recipe.clone() } else { Vec::new() };
+                // Like `PolyMesh::append_mesh`, each side's `All` projections are narrowed to that
+                // side's faces so they do not spill onto the other operand.
+                let union_recipe: Option<Vec<forma_core::UvOp>> = if kind == BoolOp::Union && !other_mesh.uv_recipe.is_empty() {
+                    let scoped = |m: &PolyMesh| -> Vec<forma_core::UvOp> {
+                        let mut ids: Vec<_> = m.faces.iter().map(|f| f.lineage).collect();
+                        ids.sort_unstable();
+                        ids.dedup();
+                        let mut ops = m.uv_recipe.clone();
+                        for op in &mut ops {
+                            if matches!(op.faces(), forma_core::UvFaces::All) {
+                                *op.faces_mut() = forma_core::UvFaces::Lineage(ids.clone());
+                            }
+                        }
+                        ops
+                    };
+                    let mut ops = scoped(&mesh);
+                    for op in scoped(&other_mesh) {
+                        if !ops.contains(&op) {
+                            ops.push(op);
+                        }
+                    }
+                    Some(ops)
+                } else {
+                    None
+                };
                 let placements = if let Some(at) = kw.get("at") {
                     let pts = at.as_vec3_list(&ctx)?;
                     if pts.len() > MAX_BATCH_POINTS {
@@ -2262,11 +2293,11 @@ impl<'a> Parser<'a> {
                     mesh = forma_core::boolean::boolean_op(&mesh, &inst, kind, None, op_id)
                         .map_err(|e| format!("{ctx}: {e}"))?;
                 }
-                if kind == BoolOp::Union {
-                    for op in other_recipe {
-                        if !mesh.uv_recipe.contains(&op) {
-                            mesh.uv_recipe.push(op);
-                        }
+                // A boolean that fell back to a plain merge (disjoint operands) has already
+                // combined and renumbered the recipes; otherwise the result carries none yet.
+                if let Some(ops) = union_recipe {
+                    if mesh.uv_recipe.is_empty() && !mesh.faces.is_empty() {
+                        mesh.uv_recipe = ops;
                     }
                 }
                 Ok(mesh)
