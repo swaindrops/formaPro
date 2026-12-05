@@ -1,0 +1,18 @@
+[package]
+name = "forma-tex"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Opt-in texture baker for Forma: procedurals, box projection, ambient occlusion and high-to-low normal maps over a UV atlas"
+
+[[bin]]
+name = "forma-tex"
+path = "src/main.rs"
+
+[dependencies]
+forma-core = { path = "../forma-core" }
+forma-lang = { path = "../forma-lang" }
+
+[lints]
+workspace = true
