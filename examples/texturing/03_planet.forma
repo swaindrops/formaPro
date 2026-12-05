@@ -1,0 +1,5 @@
+# A planet from an equirectangular map. uv_sphere maps longitude to u and
+# latitude to v. The top edge of planet.png (red line) sits on the +Z pole.
+planet = sphere(1, segs=48)
+  | uv_sphere(axis=z)
+  | mat("planet", base="textures/planet.png", roughness=0.9, wrap="clamp")

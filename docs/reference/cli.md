@@ -50,7 +50,13 @@ Forma ships two command-line executables backed by the same `forma-lang` and `fo
 
 ### `spec`
 
-- Both CLIs: `spec [--dialect pipe|compact] [--topic <deform|curves|uv|normals|remesh|scene>] [--gbnf]` (also accepts topic as a positional argument, e.g. `forma spec deform`).
+- Both CLIs: `spec [--dialect pipe|compact] [--topic <deform|curves|uv|normals|remesh|scene|texture>] [--gbnf]` (also accepts topic as a positional argument, e.g. `forma spec deform`).
+
+### `forma-tex` (opt-in baker)
+
+`forma-tex bake <script.forma|-> --part <name> [--uv-set 0|1] [--size N|WxH] [--margin px] [--base EXPR] [--roughness EXPR] [--metallic EXPR] [--box-image FILE --box-scale U --box-blend 0..1] [--ao k=v,...] [--normal-from PART --cage D] [--object-normal] [--position] [--images-dir DIR] [--out model.glb]`
+
+Built with `cargo build --release -p forma-tex` (not a default member; native only). Needs `--images-dir` or `--out`. Exit codes: `0` ok, `1` runtime error, `2` usage error. Details in [Texture mapping](../texturing.md#baking-with-forma-tex) and [`crates/forma-tex/README.md`](../../crates/forma-tex/README.md). Image paths in scripts resolve against the working directory, and `--no-fs` blocks reading them.
 
 ## Exit codes
 

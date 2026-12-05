@@ -44,6 +44,7 @@ flowchart LR
 | Embed `forma-3d` in Node.js, Cloudflare Workers, Edge, or browsers | [How to embed forma-3d in JS, Edge, and Browsers](how-to/embed-wasm-js.md) |
 | Deploy to AWS, Cloudflare, Docker, `boat.dev`, or air-gapped VMs | [How to deploy Forma (HTTP, Docker, Cloud, and Sandboxes)](how-to/deploy-http-server.md) |
 | Model in millimeters/inches or clean up existing meshes | [How to work with units and process existing meshes](how-to/units-and-mesh-processing.md) |
+| Put images on models: materials, UVs, projections, lightmaps, baking, GLB/OBJ export | [Guide: Texture mapping](texturing.md) |
 | Look up CLI flags, exit codes, and native vs WASM parity | [Reference: CLI (forma and forma-3d)](reference/cli.md) |
 | Look up `Forma-Pipe`, `Forma-DSL`, spec topics, and formats | [Reference: Language, units, and formats](reference/language-and-formats.md) |
 | Look up MCP tool schemas, JS/TS/Edge API, and HTTP endpoints | [Reference: MCP, JS/TS, and HTTP APIs](reference/apis.md) |
@@ -65,6 +66,10 @@ These root files are packaged inside the `forma-3d` npm tarball and tuned for co
 - [`CONTRIBUTING.md`](../CONTRIBUTING.md): Hard budgets for binary size, MCP tokens, strict manifoldness, and opt-in crates.
 - [`ROADMAP.md`](../ROADMAP.md): Project roadmap and milestone status.
 - [`contribute/README.md`](../contribute/README.md): Design blueprints for planned opt-in addons (`forma-print`, `forma-ue`, craftsmanship, retopology feasibility).
+
+## Design records
+
+- [Texture Mapping: Design Spec and As-built notes](texturing-design.md)
 
 ## Archived benchmark and engineering reports
 

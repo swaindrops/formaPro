@@ -16,7 +16,7 @@ Exact interface contracts verified against `wrong-nebula/forma` `v0.4.5` (`crate
 | Tool | Arguments | Defaults / behavior |
 | --- | --- | --- |
 | `eval` | `{ code: string, strict?: boolean }` | `strict` defaults to `true`. Executes `Forma-Pipe` transactionally with auto-rollback on error or strict invariant failure. Scalar variables persist across calls (and roll back with `tx`); `_`-prefixed mesh vars stay local. Embeds `SPEC_PIPE` in the tool description. |
-| `inspect` | `{ topic?: "deform" \| "curves" \| "uv" \| "normals" \| "remesh" \| "scene" }` | With no `topic`, returns compact scene state, invariants, and tags. With `topic`, returns the domain specification for that topic. |
+| `inspect` | `{ topic?: "deform" \| "curves" \| "uv" \| "normals" \| "remesh" \| "scene" \| "texture" }` | With no `topic`, returns compact scene state, invariants, and tags. With `topic`, returns the domain specification for that topic. |
 | `tx` | `{ action: "checkpoint" \| "rollback" \| "undo" \| "reset", tag?: string }` | `tag` defaults to `"default"`. Mutates or restores O(1) `Arc<PolyMesh>` scene snapshots (including scalar variables and `Scene.unit`). |
 | `export` | `{ path: string, part?: string, scene?: boolean, size?: integer }` | Writes `.glb`, `.step`, `.3mf`, `.stl`, `.obj`, `.svg`, `.blend` (via local Blender bridge), or `.png` (`size` defaults to `512`). When `scene: true`, exports or renders all named parts together (`.glb`, `.blend`, `.png`, or `.svg`). |
 
@@ -60,7 +60,7 @@ Zero runtime dependencies and zero top-level `node:*` imports.
 ### `FormaEngine`, `FormaSession`, and isolate trap recovery
 
 - `engine.spec(opts?: EngineSpecOptions): string`: returns the compiled language specification or GBNF grammar.
-- `engine.specTopic(topic: string): string`: returns the domain specification for `"deform"`, `"curves"`, `"uv"` / `"normals"`, `"remesh"`, or `"scene"`.
+- `engine.specTopic(topic: string): string`: returns the domain specification for `"deform"`, `"curves"`, `"uv"` / `"normals"`, `"remesh"`, `"scene"`, or `"texture"`.
 - `engine.createSession(): FormaSession`: allocates a stateful WASM scene session.
 - `session.setUnit(unit: FormaUnit | string): string`: sets the session model unit (`m|cm|mm|um|in|ft`).
 - `session.eval(code: string, opts?: SessionEvalOptions): FormaObservation`: evaluates code against the persistent scene.
