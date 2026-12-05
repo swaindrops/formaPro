@@ -20,7 +20,7 @@ function printHelp() {
       `USAGE:\n` +
       `  forma-3d eval [--scene] [--out FILE] [--render PNG] [--view VIEW] [--size 512] [--draw SVG] [--unit UNIT] [--strict|--no-strict] [--critique] [--raw-box] [--json] [--dialect pipe|compact] [file|-]\n` +
       `  forma-3d lint [--unit UNIT] [--strict|--no-strict] [--raw-box] [--json] [--dialect pipe|compact] [file|-]\n` +
-      `  forma-3d render [--scene] [--size 512] [--view quad|front|back|right|left|top|iso] --out preview.png [file|-]\n` +
+      `  forma-3d render [--scene] [--size 512] [--view quad|front|back|right|left|top|iso|uv|uv1] --out preview.png [file|-]\n` +
       `  forma-3d draw [--scene] --out blueprint.svg [file|-]\n` +
       `  forma-3d spec [--dialect pipe|compact] [--topic deform|curves|uv|remesh|scene|texture] [--gbnf]\n` +
       `  forma-3d mcp\n` +
@@ -30,7 +30,7 @@ function printHelp() {
       `                        (default without --scene exports ONLY the last-modified part)\n` +
       `  --out, -o FILE        Export mesh (.glb, .obj, .stl, .3mf, .step, .blend)\n` +
       `  --render PNG          Render studio preview PNG (combine with --scene for full assembly)\n` +
-      `  --view VIEW           Preview angle: quad|front|back|right|left|top|iso (default: quad)\n` +
+      `  --view VIEW           Preview angle: quad|front|back|right|left|top|iso|uv|uv1 (default: quad)\n` +
       `  --size PX             Preview PNG size in pixels (default: 512)\n` +
       `  --draw SVG            Emit 3-view orthographic blueprint SVG (combine with --scene for full assembly)\n` +
       `  --unit, -u UNIT       Model unit: m|cm|mm|um|in|ft (default: m)\n` +
@@ -159,7 +159,7 @@ async function main() {
       }
       renderSize = parsed;
     } else if (a === "--view") {
-      renderView = requireVal(args, i++, a, "value (quad|front|back|right|left|top|iso)");
+      renderView = requireVal(args, i++, a, "value (quad|front|back|right|left|top|iso|uv|uv1)");
     } else if (a === "--strict") {
       strict = true;
     } else if (a === "--no-strict") {

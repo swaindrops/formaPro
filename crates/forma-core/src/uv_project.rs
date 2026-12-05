@@ -168,15 +168,19 @@ fn natural_kind(f: &Face) -> NaturalKind {
 ///   patch, one repeat around, square texels (`scale = 2 pi r`);
 /// - `surface` (sphere, torus) -> sphere about `Z` centered on the patch;
 /// - `tube`, `sweep` (tube/sweep walls) -> follow-quads strips;
-/// - everything else (caps, `top`/`bottom`, box sides, untagged) -> box projection, 1 repeat
-///   per model unit.
+/// - everything else (caps, `top`/`bottom`, box sides, untagged) -> box projection with one
+///   repeat across the part's largest bounding-box dimension, so the default looks the same in
+///   any unit (a 100 mm part and a 0.1 m part get identical UVs).
 ///
 /// Nothing is recorded in the recipe. Untextured faces are never touched.
 pub fn natural_uv_fill(mesh: &mut PolyMesh) {
     if !mesh.materials.iter().any(Material::is_textured) {
         return;
     }
-    let diag = mesh.aabb().size().len();
+    let size = mesh.aabb().size();
+    let diag = size.len();
+    let extent = size.x.max(size.y).max(size.z);
+    let box_scale = if extent.is_finite() && extent > 0.0 { extent } else { 1.0 };
     for set in 0..=1u8 {
         let todo: Vec<usize> = (0..mesh.faces.len())
             .filter(|&fi| {
@@ -193,25 +197,25 @@ pub fn natural_uv_fill(mesh: &mut PolyMesh) {
                 continue;
             }
             if kind == NaturalKind::Box {
-                let op = UvOp::Box { scale: 1.0, fit: false, origin: None, set, faces: UvFaces::All };
+                let op = UvOp::Box { scale: box_scale, fit: false, origin: None, set, faces: UvFaces::All };
                 let _ = project_faces(mesh, &op, &group, false);
                 continue;
             }
             for comp in connected_patches(mesh, &group) {
-                let op = natural_patch_op(mesh, &comp, kind, set, diag);
+                let op = natural_patch_op(mesh, &comp, kind, set, diag, box_scale);
                 let _ = project_faces(mesh, &op, &comp, false);
             }
         }
         // Anything a natural projection could not handle falls back to box projection.
         let rest: Vec<usize> = todo.into_iter().filter(|&fi| !face_has_uvs(&mesh.faces[fi], set)).collect();
         if !rest.is_empty() {
-            let op = UvOp::Box { scale: 1.0, fit: false, origin: None, set, faces: UvFaces::All };
+            let op = UvOp::Box { scale: box_scale, fit: false, origin: None, set, faces: UvFaces::All };
             let _ = project_faces(mesh, &op, &rest, false);
         }
     }
 }
 
-fn natural_patch_op(mesh: &PolyMesh, comp: &[usize], kind: NaturalKind, set: u8, diag: f64) -> UvOp {
+fn natural_patch_op(mesh: &PolyMesh, comp: &[usize], kind: NaturalKind, set: u8, diag: f64, box_scale: f64) -> UvOp {
     let mut bb = Aabb::empty();
     for &fi in comp {
         for &vi in &mesh.faces[fi].verts {
@@ -248,7 +252,7 @@ fn natural_patch_op(mesh: &PolyMesh, comp: &[usize], kind: NaturalKind, set: u8,
                 }
             }
             if r <= 1e-9 * diag.max(1e-300) {
-                UvOp::Box { scale: 1.0, fit: false, origin: None, set, faces: UvFaces::All }
+                UvOp::Box { scale: box_scale, fit: false, origin: None, set, faces: UvFaces::All }
             } else {
                 UvOp::Tube { axis, scale: TAU * r, fit: false, origin, set, faces: UvFaces::All }
             }

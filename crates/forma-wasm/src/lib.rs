@@ -522,7 +522,7 @@ pub unsafe extern "C" fn forma_session_export(
         let bytes_res = match ext.as_str() {
             "png" => {
                 let sz = if size == 0 { 512 } else { size as usize };
-                forma_core::render::render_quad_png_bytes(&mesh, sz)
+                forma_core::render::render_view_png_bytes_with_unit(&mesh, sz, "quad", scene.unit)
             }
             "svg" => {
                 let title = part_opt.as_deref().unwrap_or("FORMA PART");
@@ -599,7 +599,7 @@ pub unsafe extern "C" fn forma_session_export_scene_format(
     })
 }
 
-/// Render a named view (`quad|front|back|right|left|top|iso`) of a part directly to PNG bytes.
+/// Render a named view (`quad|front|back|right|left|top|iso|uv|uv1`) of a part directly to PNG bytes.
 ///
 /// # Safety
 ///
@@ -631,14 +631,10 @@ pub unsafe extern "C" fn forma_session_export_png_view(
         let Some(scene) = s.sessions.get(&id) else {
             return s.set_err(format!("invalid session id {id}"));
         };
-        let mesh = match scene.merged_mesh(part_opt.as_deref()) {
-            Ok(m) => m,
-            Err(e) => return s.set_err(e.to_string()),
-        };
         let sz = if size == 0 { 512 } else { size as usize };
-        match forma_core::render::render_view_png_bytes(&mesh, sz, &view) {
+        match scene.render_preview_view_bytes(part_opt.as_deref(), sz, &view) {
             Ok(bytes) => s.set_ok_bytes(bytes),
-            Err(e) => s.set_err(e),
+            Err(e) => s.set_err(e.to_string()),
         }
     })
 }
@@ -662,7 +658,7 @@ pub extern "C" fn forma_session_export_scene_png(id: u32, size: u32) -> u32 {
     })
 }
 
-/// Render a named view (`quad|front|back|right|left|top|iso`) PNG for either a single part or the full scene.
+/// Render a named view (`quad|front|back|right|left|top|iso|uv|uv1`) PNG for either a single part or the full scene.
 ///
 /// # Safety
 ///
@@ -711,7 +707,7 @@ pub unsafe extern "C" fn forma_session_export_view_png(
     })
 }
 
-/// Render a named view (`quad|front|back|right|left|top|iso`) of all named scene parts combined.
+/// Render a named view (`quad|front|back|right|left|top|iso|uv|uv1`) of all named scene parts combined.
 ///
 /// # Safety
 ///

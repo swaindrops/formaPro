@@ -21,7 +21,7 @@ export type WasmSource =
 export type FormaDialect = "pipe" | "forma-pipe" | "a" | "default" | "compact" | "dsl" | "forma-dsl" | "b";
 export type FormaUnit = "m" | "cm" | "mm" | "um" | "in" | "ft";
 export type FormaExportFormat = "glb" | "step" | "stp" | "3mf" | "stl" | "obj" | "svg" | "png";
-export type FormaView = "quad" | "front" | "back" | "right" | "left" | "top" | "iso";
+export type FormaView = "quad" | "front" | "back" | "right" | "left" | "top" | "iso" | "uv" | "uv1";
 export type FormaRenderView = FormaView;
 
 export interface FormaSyncStatus {
@@ -162,7 +162,7 @@ export interface ExportOptions extends EvalOptions {
   scene?: boolean;
   /** Render resolution in pixels for PNG exports (default `512`). */
   size?: number;
-  /** Camera view for PNG renders (`quad|front|back|right|left|top|iso`, default `"quad"`). */
+  /** Camera view for PNG renders (`quad|front|back|right|left|top|iso|uv|uv1`, default `"quad"`). */
   view?: FormaRenderView | string;
 }
 
@@ -203,9 +203,9 @@ export class FormaSession {
   exportBytes(format: FormaExportFormat, opts?: { part?: string; size?: number; view?: FormaRenderView | string }): Uint8Array;
   /** Export all named scene parts as bytes (`.glb` default; also `.obj`, `.3mf`, `.stl`, `.step`, `.svg`, `.png`). */
   exportSceneBytes(format?: FormaExportFormat): Uint8Array;
-  /** Render a studio PNG preview (`quad|front|back|right|left|top|iso`) of all named scene parts combined. */
+  /** Render a studio PNG preview (`quad|front|back|right|left|top|iso|uv|uv1`) of all named scene parts combined. */
   exportScenePngBytes(size?: number, view?: FormaView | string): Uint8Array;
-  /** Render a named view (`quad|front|back|right|left|top|iso`) PNG for a part or the full scene. */
+  /** Render a named view (`quad|front|back|right|left|top|iso|uv|uv1`) PNG for a part or the full scene. */
   exportViewPngBytes(opts?: { part?: string; size?: number; view?: FormaView | string; scene?: boolean }): Uint8Array;
   /** Render a 1200x900 dimensioned SVG blueprint of all named scene parts combined. */
   exportSceneSvg(): string;

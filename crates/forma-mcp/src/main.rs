@@ -84,7 +84,7 @@ fn tools_schema() -> Value {
                     "part": { "type": "string" },
                     "scene": { "type": "boolean", "description": "All parts." },
                     "size": { "type": "integer" },
-                    "view": { "type": "string", "enum": ["quad", "front", "back", "right", "left", "top", "iso"] }
+                    "view": { "type": "string", "enum": ["quad", "front", "back", "right", "left", "top", "iso", "uv", "uv1"] }
                 },
                 "required": ["code"]
             }
@@ -128,7 +128,7 @@ fn tools_schema() -> Value {
                     "part": { "type": "string" },
                     "scene": { "type": "boolean", "description": "All parts." },
                     "size": { "type": "integer", "description": "PNG px." },
-                    "view": { "type": "string", "description": "quad|front|back|right|left|top|iso" }
+                    "view": { "type": "string", "description": "quad|front|back|right|left|top|iso|uv|uv1" }
                 }
             }
         }
@@ -861,6 +861,14 @@ mod tests {
         );
         assert!(bad_view.is_error, "{}", bad_view.text);
 
+        // UV layout view: parts without UVs report it clearly
+        let uv_view = handle_tool_call(
+            &mut scene,
+            "export",
+            &json!({ "path": tmp_dir.join("uv.png").to_str().unwrap(), "view": "uv" }),
+        );
+        assert!(uv_view.is_error && uv_view.text.contains("no UVs in set 0"), "{}", uv_view.text);
+
         // Missing path & paths is rejected cleanly
         let no_path = handle_tool_call(&mut scene, "export", &json!({}));
         assert!(no_path.is_error);
@@ -1241,7 +1249,7 @@ p4 = cyl(0.5, 1, at=(12, 0, 0))";
         assert!(eval_tool["inputSchema"]["properties"]["out"]["description"].as_str().is_some());
         assert_eq!(
             eval_tool["inputSchema"]["properties"]["view"]["enum"],
-            json!(["quad", "front", "back", "right", "left", "top", "iso"])
+            json!(["quad", "front", "back", "right", "left", "top", "iso", "uv", "uv1"])
         );
 
         let tmp_dir = std::env::temp_dir().join(format!("forma-mcp-ax-{}", std::process::id()));
