@@ -102,7 +102,9 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "bezier" => Some("bezier([(x,y,z),...], segs=24)"),
         "nurbs" | "bspline" => Some("nurbs([(x,y,z),...], degree=3, segs=32, weights=)"),
         "sweep" => Some("sweep(profile2d, path3d, scale_end=1.0, twist=0.0, closed=false)"),
-        "unwrap" | "uv" => Some("unwrap(angle=45, margin=0.01)"),
+        "unwrap" | "uv" => Some("unwrap(angle=45, margin=0.01, set=0, seams=, res=, pad=, texels=)"),
+        "lightmap" => Some("lightmap(res=1024, pad=4)"),
+        "atlas" => Some("atlas(parts=[a, b], set=1, res=1024, pad=4, texels=, angle=66, reuse=true)"),
         "decimate" | "lod" => Some("decimate(ratio=0.5, faces=)"),
         "remesh" => Some("remesh(voxel_size=0.0)"),
         "bisect" => Some("bisect(normal=(0,0,1), offset=0.0, clear_inner=false)"),
@@ -136,6 +138,10 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
             "Forma-Pipe // Smooth Normals & LSCM UVs:\n\
              - `smooth(angle=35, weighted=true)` / `flat()` — auto-smooth & area/angle-weighted normals in GLB\n\
              - `unwrap(angle=45, margin=0.01)` — pure-Rust LSCM conformal UV unwrap + MaxRects atlas pack into [0,1]^2\n\
+             - `unwrap(..., set=0|1, seams=vertical|top_rim|outer_rim|sharp:<deg>|boundary, res=1024, pad=4, texels=)` — `set=1` writes TEXCOORD_1 and leaves set 0 alone; `seams` forces chart cuts on those edges; `res`+`pad` keep >= pad pixels between charts (pad/2 at the border); `texels` = pixels per model unit at `res` (scaled down and reported when it does not fit)\n\
+             - `lightmap(res=1024, pad=4)` — overlap-free unwrap into set 1 (66 deg charts)\n\
+             - `atlas(parts=[a, b], set=1, res=1024, pad=4, texels=, angle=66, reuse=true)` — statement; packs the charts of several parts into one shared atlas at equal texel density (existing overlap-free charts on `set` are reused); returns px/unit\n\
+             - GLB writes `TANGENT` (MikkTSpace-style, w=+-1) only for materials with `normal=`\n\
              - `decimate(ratio=0.5, faces=)` — Link-Condition QEM LOD reduction keeping WT=ok NM=0"
         ),
         "remesh" => Ok(

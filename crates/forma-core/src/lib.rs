@@ -29,6 +29,7 @@ pub mod render;
 pub mod scene;
 pub mod selector;
 pub mod spatial;
+pub mod tangent;
 pub mod units;
 pub mod uv;
 pub mod uv_policy;
