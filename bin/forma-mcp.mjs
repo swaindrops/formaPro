@@ -74,7 +74,7 @@ function buildToolsSchema(specPipe) {
     },
     {
       name: "export",
-      description: "Export .glb/.step/.3mf/.stl/.obj/.usda/.usdz/.svg/.blend/.png (PNGs return inline).",
+      description: "Export .glb/.step/.3mf/.stl/.obj/.usda/.usdc/.usd/.usdz/.svg/.blend/.png (PNGs return inline).",
       inputSchema: {
         type: "object",
         properties: {

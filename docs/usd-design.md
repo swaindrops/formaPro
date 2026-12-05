@@ -1,6 +1,6 @@
 # USD Support: Design Spec
 
-Status: planned on branch `texture-mapping`, after the texture-mapping first pass. Shared contract for every USD
+Status: implemented on branch `usd-support` (export and import of .usda, .usdc/.usd, .usdz). `.usdz` packages a `.usdc` default layer. Shared contract for every USD
 change. Research summary: "FORMA USD research and plan" PDF.
 
 ## Goals

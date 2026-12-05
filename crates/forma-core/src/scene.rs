@@ -765,7 +765,7 @@ impl Scene {
                 .map(String::into_bytes),
             e if crate::usd::is_usd_ext(e) => self.export_scene_usd_bytes(e, "scene").map(|(b, _)| b),
             other => Err(SceneError::OpFailed(format!(
-                "unsupported scene export extension '.{other}' (supported: .glb, .obj, .stl, .3mf, .step, .stp, .usda, .usdz, .png, .svg)"
+                "unsupported scene export extension '.{other}' (supported: .glb, .obj, .stl, .3mf, .step, .stp, .usda, .usdc, .usd, .usdz, .png, .svg)"
             ))),
         }
     }
@@ -843,7 +843,7 @@ impl Scene {
                 Ok(std::fs::metadata(path).map(|m| m.len() as usize).unwrap_or(0))
             }
             _ => Err(SceneError::OpFailed(format!(
-                "unsupported scene export extension '.{ext}' (supported: .glb, .blend, .obj, .3mf, .stl, .step, .usda, .usdz, .png, .svg)"
+                "unsupported scene export extension '.{ext}' (supported: .glb, .blend, .obj, .3mf, .stl, .step, .usda, .usdc, .usd, .usdz, .png, .svg)"
             ))),
         }
     }

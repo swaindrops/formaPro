@@ -4,7 +4,7 @@
 //!   1. `eval`    — Execute transactional Forma-Pipe code; returns compact state & spatial diff
 //!   2. `inspect` — Return scene invariants/tags or a domain topic spec without mutating state
 //!   3. `tx`      — Copy-on-write snapshot control (`checkpoint`, `rollback`, `undo`, `reset`)
-//!   4. `export`  — Export `.glb`, `.step`, `.3mf`, `.stl`, `.obj`, `.usda`, `.usdz`, `.svg`, `.blend` (via Blender bridge), or 4-view `.png`
+//!   4. `export`  — Export `.glb`, `.step`, `.3mf`, `.stl`, `.obj`, `.usda`, `.usdc`, `.usd`, `.usdz`, `.svg`, `.blend` (via Blender bridge), or 4-view `.png`
 
 use forma_core::{Scene, SceneError};
 use forma_lang::{eval_script, spec_topic, Dialect, SPEC_PIPE};
@@ -119,7 +119,7 @@ fn tools_schema() -> Value {
         },
         {
             "name": "export",
-            "description": "Export .glb/.step/.3mf/.stl/.obj/.usda/.usdz/.svg/.blend/.png (PNGs return inline).",
+            "description": "Export .glb/.step/.3mf/.stl/.obj/.usda/.usdc/.usd/.usdz/.svg/.blend/.png (PNGs return inline).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
