@@ -37,6 +37,7 @@ pipe-op    ::= "add" | "union" | "cut" | "sub" | "diff" | "intersect"
              | "mat" | "material" | "color"
              | "decimate" | "lod" | "smooth" | "flat" | "solidify" | "deform"
              | "unwrap" | "uv" | "lightmap" | "remesh" | "bisect" | "group"
+             | "uv_planar" | "uv_box" | "uv_tube" | "uv_sphere" | "uv_quads" | "uv_transform"
 
 ident      ::= [a-zA-Z_] [a-zA-Z0-9_]*
 number     ::= ([0-9]+ ("." [0-9]*)? | "." [0-9]+) ([eE] [+-]? [0-9]+)?

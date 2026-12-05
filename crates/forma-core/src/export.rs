@@ -357,6 +357,9 @@ impl PackedGlbPrim {
 /// Positions are scaled by `scale` (`unit.meters_per_unit()`) to glTF metres.
 fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbPrim> {
     use std::collections::HashMap;
+    // Recipe re-apply + natural UVs on a clone; borrowed (byte-identical) when nothing to fill.
+    let prepared = crate::uv_project::uv_ready_mesh(mesh);
+    let mesh: &PolyMesh = &prepared;
     let pos_quant = 1e6 / scale.clamp(1e-12, 1.0);
     let conv = |p: Vec3| -> [f32; 3] {
         if yup {
@@ -1397,6 +1400,8 @@ fn write_obj_mesh_body(
     vt_offset: &mut usize,
     mtl_names: Option<&[String]>,
 ) -> Result<(), String> {
+    let prepared = crate::uv_project::uv_ready_mesh(mesh);
+    let mesh: &PolyMesh = &prepared;
     for v in &mesh.verts {
         writeln!(out, "v {:.6} {:.6} {:.6}", v.x, v.y, v.z).map_err(|e| e.to_string())?;
     }

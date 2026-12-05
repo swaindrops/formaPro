@@ -533,6 +533,9 @@ fn render_views_to_png(
     }
     let size = size.clamp(128, 2048);
     let half = size / 2;
+    // UVs as exported (recipe re-apply, natural UVs); borrowed when there is nothing to fill.
+    let prepared = crate::uv_project::uv_ready_mesh(mesh);
+    let mesh: &PolyMesh = &prepared;
 
     // Pre-extract indexed triangles with face + corner normals & base colors (avoids re-projecting shared verts per face)
     struct RenderTri {

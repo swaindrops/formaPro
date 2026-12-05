@@ -415,6 +415,9 @@ fn max_pipe_positional(op_name: &str) -> Option<usize> {
         "decimate" | "lod" | "remesh" | "group" => 1,
         "flat" => 0,
         "smooth" | "unwrap" | "uv" | "lightmap" => 2,
+        "uv_planar" | "uv_tube" => 2,
+        "uv_box" | "uv_sphere" | "uv_transform" => 1,
+        "uv_quads" => 0,
         "solidify" | "deform" | "bisect" => 3,
         _ => return None,
     })
@@ -443,7 +446,8 @@ const PIPE_OP_NAMES: &[&str] = &[
     "add", "union", "cut", "sub", "diff", "intersect", "bevel", "shell", "extrude", "inset", "subsurf",
     "subdiv", "move", "translate", "rot", "rotate", "scale", "align_z0", "align", "on", "place_on", "mat", "material",
     "color", "mirror", "pattern_linear", "array", "pattern_radial", "radial", "decimate", "lod", "smooth", "flat",
-    "solidify", "deform", "unwrap", "uv", "lightmap", "remesh", "bisect", "group",
+    "solidify", "deform", "unwrap", "uv", "lightmap", "remesh", "bisect", "group", "uv_planar", "uv_box", "uv_tube", "uv_sphere",
+    "uv_quads", "uv_transform",
 ];
 
 /// " — did you mean 'x'?" for the closest known name, plus the full list of accepted names.
@@ -598,6 +602,11 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         "deform" => &["mode", "axis", "path", "corners", "angle", "factor", "subdivs"],
         "unwrap" | "uv" => &["angle", "margin", "set", "seams", "res", "pad", "texels"],
         "lightmap" => &["res", "pad"],
+        "uv_planar" | "uv_tube" => &["axis", "scale", "fit", "origin", "faces", "set"],
+        "uv_box" => &["scale", "fit", "origin", "faces", "set"],
+        "uv_sphere" => &["axis", "origin", "faces", "set"],
+        "uv_quads" => &["faces", "set"],
+        "uv_transform" => &["tile", "offset", "rotate", "faces", "set"],
         "remesh" => &["voxel_size", "size"],
         "bisect" => &["normal", "offset", "clear_inner"],
         "group" => &["path", "name"],
@@ -1790,7 +1799,8 @@ impl<'a> Parser<'a> {
             | "pattern_linear" | "pattern_radial" | "array" | "radial"
             | "mat" | "material" | "color"
             | "decimate" | "lod" | "smooth" | "flat" | "solidify" | "deform"
-            | "unwrap" | "uv" | "lightmap" | "remesh" | "bisect" => {
+            | "unwrap" | "uv" | "lightmap" | "remesh" | "bisect" | "uv_planar" | "uv_box" | "uv_tube"
+            | "uv_sphere" | "uv_quads" | "uv_transform" => {
                 if pos.is_empty() {
                     return Err(format!("{ctx}: requires target mesh as first argument (or use `mesh | {name}(...)`)"));
                 }
@@ -2184,8 +2194,18 @@ impl<'a> Parser<'a> {
         kw: HashMap<String, Val>,
         line: usize,
     ) -> Result<PolyMesh, String> {
-        self.apply_pipe_op_inner(mesh, op_name, pos, kw, line)
-            .map_err(|err| attach_topic_usage_hint(op_name, err))
+        // Geometry ops rebuild faces (dropping UVs and the recorded projections); keep the
+        // recipe so export can re-project the faces they produced.
+        let recipe = if mesh.uv_recipe.is_empty() { None } else { Some(mesh.uv_recipe.clone()) };
+        let mut out = self
+            .apply_pipe_op_inner(mesh, op_name, pos, kw, line)
+            .map_err(|err| attach_topic_usage_hint(op_name, err))?;
+        if let Some(r) = recipe {
+            if out.uv_recipe.is_empty() && !out.faces.is_empty() {
+                out.uv_recipe = r;
+            }
+        }
+        Ok(out)
     }
 
     fn apply_pipe_op_inner(
@@ -2210,6 +2230,8 @@ impl<'a> Parser<'a> {
                     _ => BoolOp::Difference,
                 };
                 let other_mesh = pos.first().or_else(|| kw.get("other")).ok_or(format!("{ctx}: missing operand"))?.as_mesh(&ctx)?;
+                // Union keeps the tool's recorded projections too (cut/intersect only keep the part's).
+                let other_recipe = if kind == BoolOp::Union { other_mesh.uv_recipe.clone() } else { Vec::new() };
                 let placements = if let Some(at) = kw.get("at") {
                     let pts = at.as_vec3_list(&ctx)?;
                     if pts.len() > MAX_BATCH_POINTS {
@@ -2239,6 +2261,13 @@ impl<'a> Parser<'a> {
                     }
                     mesh = forma_core::boolean::boolean_op(&mesh, &inst, kind, None, op_id)
                         .map_err(|e| format!("{ctx}: {e}"))?;
+                }
+                if kind == BoolOp::Union {
+                    for op in other_recipe {
+                        if !mesh.uv_recipe.contains(&op) {
+                            mesh.uv_recipe.push(op);
+                        }
+                    }
                 }
                 Ok(mesh)
             }
@@ -2606,6 +2635,9 @@ impl<'a> Parser<'a> {
                 let clear_inner = kw.get("clear_inner").or_else(|| pos.get(2)).map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(false);
                 forma_core::remesh::bisect_mesh(&mesh, n, offset, clear_inner, op_id).map_err(|e| format!("{ctx}: {e}"))
             }
+            "uv_planar" | "uv_box" | "uv_tube" | "uv_sphere" | "uv_quads" | "uv_transform" => {
+                apply_uv_pipe_op(mesh, op_name, &pos, &kw, &ctx)
+            }
             "group" => {
                 let path = kw.get("path").or_else(|| kw.get("name")).or_else(|| pos.first())
                     .ok_or(format!("{ctx}: missing group path (e.g. | group(\"pavilion/drum\"))"))?.as_str(&ctx)?;
@@ -2812,6 +2844,92 @@ impl Parser<'_> {
         }
         Ok(Val::Num(rep.px.texels))
     }
+}
+
+/// `uv_planar|uv_box|uv_tube|uv_sphere|uv_quads|uv_transform`: resolve `faces=` with the face
+/// selector machinery (all -> every face, tag -> tag filter, geometric -> lineage ids), refill
+/// faces that lost their UVs to earlier geometry edits, then project and record the op.
+fn apply_uv_pipe_op(
+    mut mesh: PolyMesh,
+    op_name: &str,
+    pos: &[Val],
+    kw: &HashMap<String, Val>,
+    ctx: &str,
+) -> Result<PolyMesh, String> {
+    use forma_core::{UvFaces, UvOp};
+    let num = |key: &str, p: Option<usize>, default: f64| -> Result<f64, String> {
+        let v = kw.get(key).or_else(|| p.and_then(|i| pos.get(i)));
+        let x = v.map(|v| v.as_num(ctx)).transpose()?.unwrap_or(default);
+        check_finite(x, &format!("{ctx}: {key}"))
+    };
+    let axis = |p: Option<usize>| -> Result<char, String> {
+        let v = kw.get("axis").or_else(|| p.and_then(|i| pos.get(i)));
+        match v.map(|v| v.as_str(ctx)).transpose()?.map(|s| s.trim().to_ascii_lowercase()) {
+            None => Ok('z'),
+            Some(a) if a == "x" || a == "y" || a == "z" => Ok(a.chars().next().unwrap_or('z')),
+            Some(a) => Err(format!("{ctx}: axis='{a}' (use x, y or z)")),
+        }
+    };
+    let set = match kw.get("set").map(|v| v.as_num(ctx)).transpose()? {
+        None => 0u8,
+        Some(0.0) => 0,
+        Some(1.0) => 1,
+        Some(n) => return Err(format!("{ctx}: set={n} (use 0 or 1)")),
+    };
+    let fit = kw.get("fit").map(|v| v.as_bool(ctx)).transpose()?.unwrap_or(false);
+    let origin = kw.get("origin").map(|v| v.as_vec3(ctx)).transpose()?.map(|o| o.to_array());
+    let pair = |key: &str, p: Option<usize>, default: [f64; 2], allow_scalar: bool| -> Result<[f64; 2], String> {
+        match kw.get(key).or_else(|| p.and_then(|i| pos.get(i))) {
+            None => Ok(default),
+            Some(Val::Num(n)) if allow_scalar => Ok([*n, *n]),
+            Some(Val::List(items)) if items.len() == 2 => Ok([items[0].as_num(ctx)?, items[1].as_num(ctx)?]),
+            Some(_) => Err(format!("{ctx}: {key}= expects {}(u, v)", if allow_scalar { "a number or " } else { "" })),
+        }
+    };
+
+    forma_core::apply_uv_recipe(&mut mesh);
+    let (faces, idx) = match kw.get("faces") {
+        None => (UvFaces::All, (0..mesh.faces.len()).collect::<Vec<_>>()),
+        Some(v) => {
+            let sel = FaceSelector::parse_simple(v.as_str(ctx)?).map_err(|e| format!("{ctx}: faces=: {e}"))?;
+            let idx = sel.select(&mesh);
+            let filter = match sel {
+                FaceSelector::All => UvFaces::All,
+                FaceSelector::Tag(t) => UvFaces::Tag(t),
+                _ => {
+                    let mut ids: Vec<_> = idx.iter().map(|&fi| mesh.faces[fi].lineage).collect();
+                    ids.sort_unstable();
+                    ids.dedup();
+                    UvFaces::Lineage(ids)
+                }
+            };
+            (filter, idx)
+        }
+    };
+    let op = match op_name {
+        "uv_planar" => UvOp::Planar { axis: axis(Some(0))?, scale: num("scale", Some(1), 1.0)?, fit, origin, set, faces },
+        "uv_box" => UvOp::Box { scale: num("scale", Some(0), 1.0)?, fit, origin, set, faces },
+        "uv_tube" => UvOp::Tube { axis: axis(Some(0))?, scale: num("scale", Some(1), 1.0)?, fit, origin, set, faces },
+        "uv_sphere" => UvOp::Sphere { axis: axis(Some(0))?, origin, set, faces },
+        "uv_quads" => UvOp::Quads { set, faces },
+        _ => {
+            let tile = pair("tile", Some(0), [1.0, 1.0], true)?;
+            let offset = pair("offset", None, [0.0, 0.0], false)?;
+            let rotate = num("rotate", None, 0.0)?;
+            if !kw.contains_key("tile") && pos.is_empty() && !kw.contains_key("offset") && !kw.contains_key("rotate") {
+                return Err(format!("{ctx}: needs tile=, offset= or rotate="));
+            }
+            UvOp::Transform { tile, offset, rotate, set, faces }
+        }
+    };
+    if idx.is_empty() {
+        return Err(format!("{ctx}: faces= matched no faces"));
+    }
+    let n = forma_core::apply_uv_op_on(&mut mesh, op, &idx).map_err(|e| format!("{ctx}: {e}"))?;
+    if n == 0 {
+        return Err(format!("{ctx}: no selected face has UVs in set {set} to transform (project first)"));
+    }
+    Ok(mesh)
 }
 
 pub fn eval_pipe(scene: &mut Scene, src: &str) -> Result<(), String> {

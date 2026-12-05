@@ -154,6 +154,15 @@ Operators, all accepting `faces=<selector>` and `set=0|1`:
 - Each projection op records a `UvOp` in `PolyMesh::uv_recipe`. At export and render time,
   faces with no UVs in a set that has a recipe get the recipe re-applied. Untextured,
   un-projected meshes are unaffected (byte-identical rule).
+- Implemented (Phase 2 notes): `fit=true` maps 0..1 over the part bbox divided by `scale` and
+  ignores `origin`; default center is the world origin. `uv_transform` is recorded too (scale,
+  rotate, translate about the UV origin) so refilled faces get it. `faces=` resolves `all` ->
+  `All`, `tag:x`/bare tag -> `Tag`, geometric selectors (`top`, `sides`, `z>1`) -> `Lineage`.
+  The pipeline keeps a part's recipe across geometry ops (union also adds the tool's recipe), and
+  every `uv_*` op refills lost faces before running. Export/render read `uv_ready_mesh()`.
+- Natural UVs (export/render only, never recorded): textured faces still without UVs get a
+  projection by face tag: `side|bore|profile|loft|thread` tube about the patch's dominant axis
+  (square texels), `surface` sphere, `tube|sweep` follow-quads, anything else box (1 per unit).
 
 ## Phase 3: textured preview (`render.rs`)
 

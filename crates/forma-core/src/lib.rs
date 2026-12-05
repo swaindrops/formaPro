@@ -33,6 +33,7 @@ pub mod tangent;
 pub mod units;
 pub mod uv;
 pub mod uv_policy;
+pub mod uv_project;
 
 pub use features::{CylindricalFeature, MeshFeatures, PlanarRegion, WallThicknessReport};
 pub use invariants::{LintFinding, LintOptions, LintReport, LintSeverity, MeshInvariants};
@@ -43,3 +44,4 @@ pub use scene::{Observation, Scene, SceneError};
 pub use selector::{EdgeSelector, FaceSelector};
 pub use spatial::{ClearanceReport, ContactKind, PartContact, SectionReport};
 pub use units::Unit;
+pub use uv_project::{apply_uv_op, apply_uv_op_on, apply_uv_recipe, natural_uv_fill, uv_ready_mesh};

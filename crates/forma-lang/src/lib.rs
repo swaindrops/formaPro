@@ -105,6 +105,12 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "unwrap" | "uv" => Some("unwrap(angle=45, margin=0.01, set=0, seams=, res=, pad=, texels=)"),
         "lightmap" => Some("lightmap(res=1024, pad=4)"),
         "atlas" => Some("atlas(parts=[a, b], set=1, res=1024, pad=4, texels=, angle=66, reuse=true)"),
+        "uv_planar" => Some("uv_planar(axis=z, scale=1, fit=false, origin=(x,y,z), faces=, set=0)"),
+        "uv_box" => Some("uv_box(scale=1, fit=false, origin=(x,y,z), faces=, set=0)"),
+        "uv_tube" => Some("uv_tube(axis=z, scale=1, fit=false, origin=(x,y,z), faces=, set=0)"),
+        "uv_sphere" => Some("uv_sphere(axis=z, origin=(x,y,z), faces=, set=0)"),
+        "uv_quads" => Some("uv_quads(faces=, set=0)"),
+        "uv_transform" => Some("uv_transform(tile=(u,v)|s, offset=(u,v), rotate=deg, faces=, set=0)"),
         "decimate" | "lod" => Some("decimate(ratio=0.5, faces=)"),
         "remesh" => Some("remesh(voxel_size=0.0)"),
         "bisect" => Some("bisect(normal=(0,0,1), offset=0.0, clear_inner=false)"),
@@ -142,7 +148,11 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - `lightmap(res=1024, pad=4)` — overlap-free unwrap into set 1 (66 deg charts)\n\
              - `atlas(parts=[a, b], set=1, res=1024, pad=4, texels=, angle=66, reuse=true)` — statement; packs the charts of several parts into one shared atlas at equal texel density (existing overlap-free charts on `set` are reused); returns px/unit\n\
              - GLB writes `TANGENT` (MikkTSpace-style, w=+-1) only for materials with `normal=`\n\
-             - `decimate(ratio=0.5, faces=)` — Link-Condition QEM LOD reduction keeping WT=ok NM=0"
+             - `decimate(ratio=0.5, faces=)` — Link-Condition QEM LOD reduction keeping WT=ok NM=0\n\
+             Projections (all take `faces=` selector/tag, `set=0|1`; `scale`=units per repeat; `fit=true` 0..1 over part bbox; `origin=(x,y,z)` center, default world 0):\n\
+             - `uv_planar(axis=z, scale=1, fit=false, origin=)` `uv_box(scale=1, fit=, origin=)` (per-face dominant axis) `uv_tube(axis=z, scale=1, fit=, origin=)` (u=angle, v=height) `uv_sphere(axis=z, origin=)` `uv_quads()` (follow quad strips)\n\
+             - `uv_transform(tile=(u,v)|s, offset=(u,v), rotate=deg)` — rewrites existing UVs: scale, rotate, then offset\n\
+             - images read upright from outside; ops are recorded and re-applied at export to faces later booleans/bevels rebuild"
         ),
         "remesh" => Ok(
             "Forma-Pipe // Remesh, Bisect & Import:\n\
@@ -163,7 +173,7 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
             "Forma-Pipe // Image Textures (glTF slots; paths resolve like load(), or uploaded asset keys):\n\
              - `mat(name, base=\"albedo.png\", mr=, orm=, normal=, normal_scale=1, ao=, ao_strength=1, emissive_map=)` — PNG/JPEG maps; mr: G=roughness B=metallic; orm= sets mr+ao from one image\n\
              - shared by that call's maps: `tile=(u,v)|s offset=(u,v) rotate=deg` (KHR_texture_transform), `wrap=\"repeat|clamp|mirror\"`, `filter=\"linear|nearest\"`, `uv=0|1` (UV set)\n\
-             - maps multiply factors; unset color/metallic/roughness/emissive default to 1 when a map drives them. Faces without UVs get box projection (1 repeat per metre); use `unwrap()` for LSCM UVs\n\
+             - maps multiply factors; unset color/metallic/roughness/emissive default to 1 when a map drives them. Faces without UVs get natural UVs by tag (side/bore/profile/loft/thread: tube, surface: sphere, tube/sweep: quads, else box, 1 repeat per unit); `uv_*` projections (topic uv) or `unwrap()` for control\n\
              - export: `.glb` embeds images; `.obj` to a path also writes `<stem>.mtl` + images"
         ),
         other => Err(format!("unknown spec topic '{other}' (valid: deform, curves, uv, remesh, scene, texture)")),
