@@ -23,7 +23,10 @@ fn single_part_usda_from_script() {
     assert!(t.contains("upAxis = \"Y\""));
     assert!(t.contains("float3[] extent = [(-5, -15, -10), (5, 15, 10)]"));
     assert!(t.contains("color3f inputs:diffuseColor = (1, 0, 0)"));
-    assert!(s.export_mesh_bytes(&mesh, "usdc").unwrap_err().contains("not yet implemented"));
+    let crate_bytes = s.export_mesh_bytes(&mesh, "usdc").expect("usdc");
+    assert!(crate_bytes.starts_with(b"PXR-USDC"));
+    let layer = forma_core::usd::read_usdc(&crate_bytes).expect("read usdc");
+    assert_eq!(forma_core::usd::usda_write::write_usda(&layer).expect("usda"), t);
 }
 
 #[test]
@@ -38,7 +41,8 @@ fn scene_usdz_with_up_z_and_instances() {
     let arc = UsdzArchive::open(&z).expect("open");
     arc.check_alignment().expect("aligned");
     arc.verify_crc().expect("crc");
-    let layer = std::str::from_utf8(arc.data(arc.first().expect("first"))).expect("utf8");
+    let crate_layer = forma_core::usd::read_usdc(arc.data(arc.first().expect("first"))).expect("usdc layer");
+    let layer = forma_core::usd::usda_write::write_usda(&crate_layer).expect("usda");
     assert!(layer.contains("upAxis = \"Z\""));
     assert_eq!(layer.matches("def Mesh \"mesh\"").count(), 3);
     assert_eq!(layer.matches("def Material ").count(), 2);
@@ -69,9 +73,10 @@ fn textured_scene_usda_file_writes_textures() {
     s.export(&single, Some("p")).expect("export part");
     let z = std::fs::read(&single).expect("read");
     let arc = UsdzArchive::open(&z).expect("open");
-    assert_eq!(arc.first().expect("first").name, "one.usda");
+    assert_eq!(arc.first().expect("first").name, "one.usdc");
     assert!(arc.get("textures/albedo.png").is_some());
-    let layer = std::str::from_utf8(arc.data(arc.first().expect("first"))).expect("utf8");
+    let crate_layer = forma_core::usd::read_usdc(arc.data(arc.first().expect("first"))).expect("usdc layer");
+    let layer = forma_core::usd::usda_write::write_usda(&crate_layer).expect("usda");
     assert!(layer.contains("def Xform \"p\""));
     let _ = std::fs::remove_dir_all(&dir);
 }

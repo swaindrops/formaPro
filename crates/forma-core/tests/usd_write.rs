@@ -221,8 +221,9 @@ fn box_structure_units_and_up_axis() {
     s.unit = Unit::Millimeter;
     let b = s.export_mesh_bytes(&m, "usda").unwrap();
     assert!(String::from_utf8(b).unwrap().contains("metersPerUnit = 0.001\n"));
-    assert!(export_mesh_bytes_with_unit(&m, "usdc", Unit::Meter).unwrap_err().contains("usdc writer not yet implemented"));
-    assert!(export_mesh_bytes_with_unit(&m, ".usd", Unit::Meter).is_err());
+    // `.usdc` / `.usd` write crate files (covered in depth by tests/usd_crate.rs).
+    assert_eq!(sniff(&export_mesh_bytes_with_unit(&m, "usdc", Unit::Meter).unwrap()), Some(UsdFormat::Usdc));
+    assert_eq!(sniff(&export_mesh_bytes_with_unit(&m, ".usd", Unit::Meter).unwrap()), Some(UsdFormat::Usdc));
 }
 
 #[test]
@@ -428,7 +429,7 @@ fn usdz_layout() {
     assert_eq!(sniff(&z), Some(UsdFormat::Usdz));
     let arc = UsdzArchive::open(&z).unwrap();
     let names: Vec<&str> = arc.entries().iter().map(|e| e.name.as_str()).collect();
-    assert_eq!(names, vec!["thing.usda", "textures/albedo_map.jpg", "textures/orm.png", "textures/nrm.png"]);
+    assert_eq!(names, vec!["thing.usdc", "textures/albedo_map.jpg", "textures/orm.png", "textures/nrm.png"]);
     arc.check_alignment().unwrap();
     arc.verify_crc().unwrap();
     for e in arc.entries() {
@@ -437,10 +438,13 @@ fn usdz_layout() {
     // STORED: method field 0 in each local header, first local header at offset 0.
     assert_eq!(&z[..4], b"PK\x03\x04");
     assert_eq!(u16::from_le_bytes([z[8], z[9]]), 0);
-    let layer = std::str::from_utf8(arc.data(arc.first().unwrap())).unwrap();
-    assert_eq!(sniff(layer.as_bytes()), Some(UsdFormat::Usda));
-    assert!(layer.contains("@textures/orm.png@"));
-    check_syntax(layer);
+    // The default layer is a crate file; its content matches the text export of the same layer.
+    let data = arc.data(arc.first().unwrap());
+    assert_eq!(sniff(data), Some(UsdFormat::Usdc));
+    let layer = forma_core::usd::read_usdc(data).unwrap();
+    let text = forma_core::usd::usda_write::write_usda(&layer).unwrap();
+    assert!(text.contains("@textures/orm.png@"));
+    check_syntax(&text);
     assert_eq!(arc.get("textures/albedo_map.jpg").unwrap(), include_bytes!("fixtures/jpeg/420_16x16.jpg"));
     // EOCD is the last 22 bytes, no comment.
     assert_eq!(&z[z.len() - 22..z.len() - 18], b"PK\x05\x06");
@@ -460,7 +464,7 @@ fn usdz_layout() {
         Ok(out) => {
             assert!(out.status.success(), "python zipfile: {}", String::from_utf8_lossy(&out.stderr));
             let stdout = String::from_utf8_lossy(&out.stdout);
-            assert!(stdout.starts_with("thing.usda "), "{stdout}");
+            assert!(stdout.starts_with("thing.usdc "), "{stdout}");
             assert_eq!(stdout.lines().count(), 4);
         }
         Err(e) => eprintln!("python3 unavailable, skipping zipfile cross-check: {e}"),
@@ -490,7 +494,7 @@ fn usda_file_writes_textures_dir() {
     s.export_scene_path(&zpath).unwrap();
     let z = std::fs::read(&zpath).unwrap();
     let arc = UsdzArchive::open(&z).unwrap();
-    assert_eq!(arc.first().unwrap().name, "pack.usda");
+    assert_eq!(arc.first().unwrap().name, "pack.usdc");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

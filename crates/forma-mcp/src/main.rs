@@ -1343,7 +1343,7 @@ p4 = cyl(0.5, 1, at=(12, 0, 0))";
         );
         assert!(!r.is_error, "{}", r.text);
         let z = std::fs::read(&a).unwrap();
-        assert!(forma_core::usd::UsdzArchive::open(&z).unwrap().get("scene.usda").is_some());
+        assert!(forma_core::usd::UsdzArchive::open(&z).unwrap().get("scene.usdc").is_some());
         let e = handle_tool_call(&mut scene, "export", &json!({ "path": b.to_str().unwrap(), "part": "a" }));
         assert!(!e.is_error, "{}", e.text);
         assert!(std::fs::read_to_string(&b).unwrap().contains("def Xform \"a\""));
